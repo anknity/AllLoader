@@ -1,4 +1,4 @@
-@echo off
+ @echo off
 title All-in-One Downloader Mini App + Cloudflare Gateway
 echo ========================================================
 echo       All-in-One Media Downloader - Mobile Mini App

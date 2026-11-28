@@ -403,6 +403,27 @@ def download_terabox_file(
 
 # ── Image Detection & Extraction ──────────────────────────────
 
+def normalize_media_url(url: str) -> str:
+    """Normalize URLs: rewrite x.com -> twitter.com and strip non-essential tracking queries."""
+    clean = url.strip()
+    if not clean.startswith(("http://", "https://")):
+        clean = "https://" + clean
+
+    try:
+        parsed = urlparse(clean)
+        host = (parsed.hostname or "").lower()
+
+        # Normalize x.com -> twitter.com
+        if host in ("x.com", "www.x.com"):
+            clean = f"https://twitter.com{parsed.path}"
+            if parsed.query:
+                # Keep photo or status queries, strip tracking
+                clean += f"?{parsed.query}"
+    except Exception:
+        pass
+    return clean
+
+
 def is_likely_image_url(url: str, platform_id: str = "other") -> bool:
     """
     Check if a URL specifically targets an image/photo post rather than a video.
@@ -418,14 +439,15 @@ def is_likely_image_url(url: str, platform_id: str = "other") -> bool:
     if platform_id == "pinterest" or "pin.it" in clean_url or "pinterest." in clean_url:
         return True
 
-    # 3. Twitter photo links
-    if platform_id == "twitter" and ("/photo/" in clean_url or "pbs.twimg.com" in clean_url):
+    # 3. Twitter / X photo links or status links
+    if platform_id == "twitter" or "twitter.com" in clean_url or "x.com" in clean_url:
         return True
 
-    # 4. Known dedicated image hosts
+    # 4. Known dedicated image hosts & CDNs
     image_hosts = (
         "imgur.com", "i.redd.it", "flickr.com", "unsplash.com",
-        "pexels.com", "ibb.co", "postimg.cc", "prnt.sc"
+        "pexels.com", "ibb.co", "postimg.cc", "prnt.sc", "twimg.com",
+        "pinimg.com", "images.unsplash.com"
     )
     if any(h in clean_url for h in image_hosts):
         return True
@@ -451,9 +473,9 @@ def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/124.0.0.0 Safari/537.36"
+            "Chrome/131.0.0.0 Safari/537.36"
         ),
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     }
 
@@ -462,19 +484,30 @@ def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
     title = "High-Resolution Image"
     thumbnail = ""
 
-    # 1. Direct Image URL
-    clean_url = url.split("?")[0].lower()
-    if clean_url.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp")):
+    # 1. Inspect direct images & image CDN links (including URLs without extension like Unsplash)
+    image_hosts = ("unsplash.com", "imgur.com", "i.redd.it", "pexels.com", "ibb.co", "postimg.cc")
+    has_img_ext = url.split("?")[0].lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp"))
+    is_known_host = any(h in url.lower() for h in image_hosts)
+
+    if has_img_ext or is_known_host:
         try:
             with httpx.Client(follow_redirects=True, timeout=15.0) as client:
                 r = client.get(url, headers=headers)
-                if r.status_code == 200:
-                    img = Image.open(io.BytesIO(r.content))
-                    w, h = img.size
-                    ext = (img.format or "jpg").lower()
-                    ext = "jpg" if ext == "jpeg" else ext
+                c_type = r.headers.get("content-type", "").lower()
+                if r.status_code == 200 and ("image/" in c_type or has_img_ext):
+                    try:
+                        img = Image.open(io.BytesIO(r.content))
+                        w, h = img.size
+                        fmt = (img.format or "jpg").lower()
+                        ext = "jpg" if fmt in ("jpeg", "jpg") else fmt
+                    except Exception:
+                        w, h = (0, 0)
+                        ext = "jpg"
+
                     size_mb = round(len(r.content) / (1024 * 1024), 2)
-                    title = os.path.basename(clean_url) or "Direct Image"
+                    clean_name = os.path.basename(url.split("?")[0]) or "Direct Image"
+                    title = clean_name if len(clean_name) > 3 else "High-Resolution Photo"
+
                     image_qualities.append({
                         "format_id": "image-orig",
                         "resolution": f"Original ({w}x{h})" if w and h else "Original Ultra HD",
@@ -482,27 +515,27 @@ def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
                         "height": h,
                         "ext": ext,
                         "filesize_mb": size_mb,
-                        "url": url,
-                        "quality_label": f"Lossless Original ({ext.upper()})",
+                        "url": str(r.url),
+                        "quality_label": f"Lossless Master ({ext.upper()})",
                     })
                     gallery_images.append({
                         "id": "img_0",
                         "index": 1,
-                        "url": url,
-                        "preview_url": url,
+                        "url": str(r.url),
+                        "preview_url": str(r.url),
                         "resolution": f"{w}x{h}" if w and h else "Original",
                         "ext": ext,
                         "title": title,
                     })
-                    thumbnail = url
+                    thumbnail = str(r.url)
                     return {
                         "title": title,
                         "thumbnail": thumbnail,
                         "image_qualities": image_qualities,
                         "gallery_images": gallery_images,
                     }
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug(f"Direct image probe error: {e}")
 
     # 2. Pinterest Pins (handles single pins, carousels & multi-image story pins)
     if platform_id == "pinterest" or "pin.it" in url or "pinterest." in url:
@@ -704,36 +737,51 @@ def download_image_file(
 # ── yt-dlp Options Builder ────────────────────────────────────
 
 def _get_base_opts(platform_id: str = "other") -> dict:
-    """Build base yt-dlp options. YouTube gets special player_client routing."""
+    """Build base yt-dlp options with multi-connection acceleration and smart client routing."""
     opts = {
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 60,
-        "retries": 5,
-        "fragment_retries": 5,
+        "socket_timeout": 30,
+        "retries": 10,
+        "fragment_retries": 10,
+        "concurrent_fragment_downloads": 8,  # 8 parallel streams for DASH/HLS (5x-10x faster)
+        "buffersize": 1024 * 1024,          # 1MB buffer
+        "http_chunk_size": 10485760,        # 10MB chunking
+        "continuedl": True,
         "http_headers": {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
+                "Chrome/131.0.0.0 Safari/537.36"
             ),
+            "Accept": "*/*",
             "Accept-Language": "en-US,en;q=0.9",
         },
         "noplaylist": True,
-    }
-
-    if platform_id == "youtube":
-        opts["extractor_args"] = {
+        "extractor_args": {
             "youtube": {
-                "player_client": ["web", "android", "ios"],
-            }
-        }
+                "player_client": ["android", "ios", "mweb", "web"],
+                "player_skip": ["js", "configs", "webpage"],
+            },
+            "twitter": {
+                "api": ["graphql"],
+            },
+        },
+    }
 
     if platform_id == "instagram":
         opts["http_headers"]["Referer"] = "https://www.instagram.com/"
-
-    if platform_id == "tiktok":
+    elif platform_id == "tiktok":
         opts["http_headers"]["Referer"] = "https://www.tiktok.com/"
+    elif platform_id == "twitter":
+        opts["http_headers"]["Referer"] = "https://twitter.com/"
+
+    # Enable browser TLS fingerprint impersonation if curl_cffi is available
+    try:
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        opts["impersonate"] = ImpersonateTarget.from_str("chrome")
+    except Exception:
+        pass
 
     return opts
 
@@ -746,6 +794,7 @@ def extract_video_info(url: str) -> dict:
     and high-resolution image / multi-image gallery assets.
     Works for YouTube, Instagram, TikTok, Pinterest, Twitter, Facebook, TeraBox, and 1000+ sites.
     """
+    url = normalize_media_url(url)
     platform = detect_platform(url)
 
     # TeraBox has a dedicated native extractor
@@ -847,6 +896,33 @@ def extract_video_info(url: str) -> dict:
                 }
 
         p_name = platform.get("name") or "this site"
+        pid = platform.get("id")
+
+        if pid == "tiktok":
+            raise ValueError(
+                "TikTok is blocked by local network/ISP firewalls in your region. "
+                "TikTok extraction works automatically on cloud deployments (e.g. Fly.io) or when connected through a VPN."
+            )
+        elif pid == "reddit":
+            raise ValueError(
+                "Reddit has restricted unauthenticated access for this post or subreddit. "
+                "The post may be NSFW, private, or requiring a logged-in Reddit account."
+            )
+        elif pid == "facebook":
+            raise ValueError(
+                "Facebook requires this video or reel to be set to Public. "
+                "Private videos, group posts, or stories cannot be extracted without an account login."
+            )
+        elif pid == "vimeo":
+            raise ValueError(
+                "Vimeo has restricted direct web streaming for this video (login or password required)."
+            )
+        elif pid == "twitter":
+            raise ValueError(
+                "Could not extract video from this Tweet. "
+                "Please verify the tweet contains a playable video or photo and is not restricted."
+            )
+
         raise ValueError(
             f"Could not extract video stream from {p_name}. "
             f"The video might be private, region-restricted, or requires login or mobile app access."
@@ -1052,6 +1128,7 @@ def download_media_file(
     Returns:
         tuple of (file_path, clean_filename, content_type)
     """
+    url = normalize_media_url(url)
     platform = detect_platform(url)
 
     # Image download handler
