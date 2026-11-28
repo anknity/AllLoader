@@ -136,6 +136,17 @@ export const PLATFORMS_DATA: PlatformItem[] = [
       </svg>
     ),
   },
+  {
+    id: 'bluesky',
+    name: 'Bluesky',
+    prompt: 'Paste a Bluesky video or photo album link...',
+    icon: (
+      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none">
+        <rect width="24" height="24" rx="6" fill="#0085FF"/>
+        <path d="M12 11.4c-.9-1.7-3.4-4.9-5.6-6.5-2.1-1.5-2.9-1.2-3.4-1-.6.3-.7 1.2-.7 1.8 0 .6.3 4.8.6 5.5.8 2.4 3.3 3.2 5.6 2.8-3.8.5-5.7 2.5-3.4 5.7 2.8 3.2 4.8-1 5.9-2.8 1.1 1.8 3.1 6 5.9 2.8 2.3-3.2.4-5.2-3.4-5.7 2.3.4 4.8-.4 5.6-2.8.3-.7.6-4.9.6-5.5 0-.6-.1-1.5-.7-1.8-.5-.2-1.3-.5-3.4 1-2.2 1.6-4.7 4.8-5.6 6.5z" fill="#FFFFFF"/>
+      </svg>
+    ),
+  },
 ]
 
 interface MarqueeLogosProps {

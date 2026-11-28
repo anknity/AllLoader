@@ -11,6 +11,7 @@ Features:
 """
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -19,7 +20,13 @@ import uuid
 from typing import Any, Optional
 import httpx
 
-from downloader_service import detect_platform, PLATFORM_PATTERNS, download_media_file
+from downloader_service import (
+    PLATFORM_PATTERNS,
+    cleanup_temp_path,
+    detect_platform,
+    download_media_file,
+    extract_video_info,
+)
 
 logger = logging.getLogger("TelegramBot")
 
@@ -33,16 +40,12 @@ PLATFORM_DIRECTORY = """
 
 🎬 **Video Platforms (Up to 4K / 1080p / 60fps):**
 • **YouTube** — Videos, Shorts, Premieres (up to 4K UHD)
-• **Instagram** — Reels, Video Posts, Stories
+• **Instagram** — Reels, Video Posts, Share links, Stories
 • **TikTok** — Full HD, 100% Watermark-Free
 • **Twitter / X** — HD Videos & Animated GIFs
 • **Facebook** — Public Videos & Reels
-• **Reddit** — Embedded & v.redd.it videos with audio merged
-• **Vimeo** — High bitrate 1080p/4K
-• **Dailymotion** — HD Web videos
-• **Twitch** — Highlight Clips & VODs
-• **Bilibili** — HD Video streams
-• **Likee, Loom, Snapchat, LinkedIn, Tumblr** & more
+• **Reddit & Bluesky** — Videos & GIFs
+• **Threads, Vimeo, Dailymotion, Twitch, Bilibili** & more
 
 🎵 **Music & Audio (320kbps MP3 / WAV Lossless):**
 • **SoundCloud** — Tracks, Sets & Playlists
@@ -51,13 +54,13 @@ PLATFORM_DIRECTORY = """
 
 📸 **Photo Albums & Galleries (Full Resolution):**
 • **Pinterest** — Pins & Multi-Photo story boards
-• **Instagram** — Multi-Image swipe carousels
-• **Twitter / X** — Multi-Photo posts in original quality
+• **Instagram** — Multi-Image swipe carousels & `/share/` links
+• **Twitter / X & Bluesky** — Multi-Photo posts in original quality
 • **Reddit** — Multi-image gallery posts
 
 ☁️ **Cloud Storage Drives:**
 • **TeraBox** — High-speed direct link extraction
-• **DiskWala & MDisk** — Direct media bypass
+• **MDisk** — Direct media bypass
 """
 
 
@@ -484,36 +487,77 @@ class TelegramBotService:
         })
 
     async def _process_chat_download(self, chat_id: int, url: str, platform_name: str, status_msg_id: Optional[int] = None):
-        """Background worker that downloads media and sends the file directly into chat."""
+        """Background worker that inspects media (video, photo carousel, or audio) and sends directly into chat."""
+        temp_paths_to_clean: list[str] = []
         try:
-            # Run blocking download in worker thread
-            file_path, filename, content_type = await asyncio.to_thread(
-                download_media_file, url=url, media_type="video", quality="720"
-            )
+            # Inspect metadata first so Instagram carousels, Pinterest boards, & image posts download as photos cleanly!
+            info = await asyncio.to_thread(extract_video_info, url)
+            has_video = bool(info.get("video_qualities"))
+            gallery = info.get("gallery_images") or []
 
-            # Send file to chat
-            await self.send_file_to_chat(
-                chat_id=chat_id,
-                file_path=file_path,
-                filename=filename,
-                title=filename,
-                media_type="video"
-            )
+            if has_video:
+                file_path, filename, _ = await asyncio.to_thread(
+                    download_media_file, url=url, media_type="video", quality="720", title=info.get("title", "")
+                )
+                temp_paths_to_clean.append(file_path)
+                await self.send_file_to_chat(
+                    chat_id=chat_id,
+                    file_path=file_path,
+                    filename=filename,
+                    title=info.get("title") or filename,
+                    media_type="video",
+                )
+            elif gallery:
+                # Download up to 10 photos concurrently and send as native Telegram photo or album
+                downloaded_imgs: list[tuple[str, str]] = []
+                for g in gallery[:10]:
+                    fp, fn, _ = await asyncio.to_thread(
+                        download_media_file, url=url, media_type="image", quality="orig", image_url=g.get("url")
+                    )
+                    temp_paths_to_clean.append(fp)
+                    downloaded_imgs.append((fp, fn))
 
-            # Update status message if available
+                if len(downloaded_imgs) == 1:
+                    fp, fn = downloaded_imgs[0]
+                    await self.send_file_to_chat(
+                        chat_id=chat_id,
+                        file_path=fp,
+                        filename=fn,
+                        title=info.get("title") or fn,
+                        media_type="image",
+                    )
+                else:
+                    await self.send_media_group_to_chat(
+                        chat_id=chat_id,
+                        file_paths=[fp for fp, _ in downloaded_imgs],
+                        title=info.get("title") or "Photo Album",
+                    )
+            else:
+                file_path, filename, _ = await asyncio.to_thread(
+                    download_media_file, url=url, media_type="audio", quality="320", title=info.get("title", "")
+                )
+                temp_paths_to_clean.append(file_path)
+                await self.send_file_to_chat(
+                    chat_id=chat_id,
+                    file_path=file_path,
+                    filename=filename,
+                    title=info.get("title") or filename,
+                    media_type="audio",
+                )
+
             if status_msg_id:
                 await self._api_call("editMessageText", {
                     "chat_id": chat_id,
                     "message_id": status_msg_id,
                     "text": (
                         f"✅ **{platform_name} Download Complete!**\n\n"
-                        f"Your media file has been sent above 👆\n"
-                        f"Tap below if you want 4K UHD, 320kbps MP3, or photo carousels:"
+                        f"Your media has been sent above 👆\n"
+                        f"Tap below for 4K UHD, 320kbps MP3, or ZIP album downloads:"
                     ),
                     "parse_mode": "Markdown",
                     "reply_markup": {
                         "inline_keyboard": [
-                            [{"text": "⚡ Open Mini App (4K / MP3)", "web_app": {"url": self.get_webapp_url(url)}}]
+                            [{"text": "⚡ Open Mini App (4K / MP3 / Albums)", "web_app": {"url": self.get_webapp_url(url)}}]
                         ]
                     }
                 })
@@ -527,8 +571,7 @@ class TelegramBotService:
                     "Please open the Mini App below or verify your login:"
                 )
             else:
-                # Strip special chars from error message to avoid Markdown parse errors
-                safe_err = re.sub(r'[*_`\[\]()~>#+\-=|{}.!]', '', err_msg[:200])
+                safe_err = re.sub(r'[*_`\[\]()~>#+\-=|{}.!]', '', err_msg[:220])
                 user_msg = f"❌ Download failed: {safe_err}"
 
             if status_msg_id:
@@ -547,6 +590,50 @@ class TelegramBotService:
                     "chat_id": chat_id,
                     "text": user_msg,
                 })
+        finally:
+            for fp in temp_paths_to_clean:
+                if not any(v.get("path") == fp for v in TEMP_SERVED_FILES.values()):
+                    cleanup_temp_path(fp)
+
+    async def send_media_group_to_chat(self, chat_id: int | str, file_paths: list[str], title: str = "Photo Album"):
+        """Send 2-10 downloaded photos as a single clean Telegram photo album."""
+        if not self.token or not chat_id or not file_paths:
+            return
+        try:
+            await self._api_call("sendChatAction", {"chat_id": chat_id, "action": "upload_photo"})
+            media_payload = []
+            files_payload = {}
+            for i, fp in enumerate(file_paths[:10]):
+                key = f"photo_{i}"
+                item: dict[str, Any] = {"type": "photo", "media": f"attach://{key}"}
+                if i == 0:
+                    item["caption"] = f"📸 {title[:900]}\n\n✨ Downloaded via @loadrip_bot"
+                media_payload.append(item)
+                files_payload[key] = (os.path.basename(fp), open(fp, "rb").read())
+
+            api_url = f"{TELEGRAM_API_BASE}/bot{self.token}/sendMediaGroup"
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                res = await client.post(
+                    api_url,
+                    data={"chat_id": str(chat_id), "media": json.dumps(media_payload)},
+                    files=files_payload,
+                )
+                res_json = res.json()
+                if res_json.get("ok"):
+                    logger.info(f"✅ Sent {len(media_payload)}-photo album to Telegram chat {chat_id}")
+                    return
+                logger.warning(f"sendMediaGroup failed ({res_json.get('description')}), sending individually...")
+        except Exception as e:
+            logger.warning(f"sendMediaGroup error: {e}")
+
+        for i, fp in enumerate(file_paths[:10]):
+            await self.send_file_to_chat(
+                chat_id=chat_id,
+                file_path=fp,
+                filename=f"photo_{i + 1}.jpg",
+                title=f"{title} (#{i + 1})",
+                media_type="image",
+            )
 
     @staticmethod
     def _escape_markdown(text: str) -> str:

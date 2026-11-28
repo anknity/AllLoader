@@ -2,8 +2,8 @@
  * All-in-One Media Downloader — Mobile Mini App
  *
  * Standalone, mobile-optimized media downloader for YouTube (up to 4K),
- * Instagram, TikTok, Pinterest (multi-photo albums), Twitter/X, TeraBox,
- * Reddit, Vimeo, SoundCloud, and 1000+ platforms.
+ * Instagram (Reels, Share links & Carousels), TikTok, Pinterest, Twitter/X,
+ * TeraBox, Reddit, Bluesky, Threads, Vimeo, SoundCloud, and 1000+ platforms.
  */
 
 import React, { useState, useRef, useEffect } from 'react'
@@ -14,8 +14,8 @@ import { CategoryCards } from './components/CategoryCards'
 import { FetchingLoader } from './components/FetchingLoader'
 import { MarqueeLogos } from './components/MarqueeLogos'
 
-// API endpoint (works with Vite proxy or direct to port 8001)
 const API_BASE = import.meta.env.VITE_API_BASE || ''
+const RECENT_STORAGE_KEY = 'allloader_recent_links_v1'
 
 // ── Platform Brand Styling ────────────────────────────────────
 const PLATFORM_ICONS: Record<string, { emoji: string; gradient: string }> = {
@@ -26,6 +26,8 @@ const PLATFORM_ICONS: Record<string, { emoji: string; gradient: string }> = {
   facebook:    { emoji: '📘', gradient: 'from-blue-600 to-blue-800' },
   pinterest:   { emoji: '📌', gradient: 'from-red-600 to-red-800' },
   reddit:      { emoji: '🤖', gradient: 'from-orange-500 to-orange-700' },
+  bluesky:     { emoji: '🦋', gradient: 'from-sky-400 to-blue-600' },
+  threads:     { emoji: '🧵', gradient: 'from-gray-800 to-black' },
   vimeo:       { emoji: '🎬', gradient: 'from-cyan-500 to-cyan-700' },
   dailymotion: { emoji: '🎞️', gradient: 'from-blue-500 to-blue-700' },
   soundcloud:  { emoji: '🔊', gradient: 'from-orange-500 to-orange-600' },
@@ -38,21 +40,8 @@ const PLATFORM_ICONS: Record<string, { emoji: string; gradient: string }> = {
   snapchat:    { emoji: '👻', gradient: 'from-yellow-400 to-yellow-500' },
   linkedin:    { emoji: '💼', gradient: 'from-blue-600 to-blue-800' },
   tumblr:      { emoji: '📝', gradient: 'from-gray-600 to-gray-800' },
-  threads:     { emoji: '🧵', gradient: 'from-gray-800 to-black' },
   other:       { emoji: '🌐', gradient: 'from-gray-600 to-gray-800' },
 }
-
-const POPULAR_PLATFORMS = [
-  { name: 'YouTube', icon: '▶️' },
-  { name: 'Instagram', icon: '📸' },
-  { name: 'TikTok', icon: '🎵' },
-  { name: 'Pinterest', icon: '📌' },
-  { name: 'Twitter/X', icon: '𝕏' },
-  { name: 'TeraBox', icon: '☁️' },
-  { name: 'Reddit', icon: '🤖' },
-  { name: 'Facebook', icon: '📘' },
-  { name: 'Vimeo', icon: '🎬' },
-]
 
 // ── Types ─────────────────────────────────────────────────────
 interface PlatformInfo {
@@ -111,35 +100,94 @@ interface MediaInfo {
   image_qualities?: Array<ImageQuality>
 }
 
+interface JobProgressState {
+  percent: number
+  stage: string
+  speedText: string
+  downloadedMb: number
+  totalMb: number
+}
+
+interface RecentHistoryItem {
+  url: string
+  title: string
+  platformId: string
+  platformName: string
+}
+
+function extractFilenameFromResponse(res: Response, fallback: string): string {
+  const disposition = res.headers.get('content-disposition') || ''
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/)
+  if (utf8Match && utf8Match[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1])
+    } catch {}
+  }
+  const basicMatch = disposition.match(/filename="?([^";]+)"?/)
+  if (basicMatch && basicMatch[1]) {
+    return basicMatch[1]
+  }
+  return fallback
+}
+
+async function triggerBrowserFileSave(res: Response, fallbackName: string) {
+  const filename = extractFilenameFromResponse(res, fallbackName)
+  const blob = await res.blob()
+  const downloadUrl = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = downloadUrl
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(downloadUrl), 4000)
+}
+
 export default function App() {
   const [urlInput, setUrlInput] = useState('')
   const [placeholder, setPlaceholder] = useState('Paste YouTube, Instagram, Pinterest, TikTok...')
   const [isBoxGlow, setIsBoxGlow] = useState(false)
   const [isFetching, setIsFetching] = useState(false)
+  const [fetchError, setFetchError] = useState<string | null>(null)
   const [mediaInfo, setMediaInfo] = useState<MediaInfo | null>(null)
   const [mediaType, setMediaType] = useState<'video' | 'audio' | 'image'>('video')
   const [selectedQuality, setSelectedQuality] = useState('720')
+
   const [isDownloading, setIsDownloading] = useState(false)
+  const [jobProgress, setJobProgress] = useState<JobProgressState | null>(null)
   const [downloadingImgId, setDownloadingImgId] = useState<string | null>(null)
   const [downloadingAll, setDownloadingAll] = useState(false)
-  const [downloadProgress, setDownloadProgress] = useState(0)
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null)
+
+  const [recentLinks, setRecentLinks] = useState<RecentHistoryItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENT_STORAGE_KEY)
+      return raw ? JSON.parse(raw) : []
+    } catch {
+      return []
+    }
+  })
 
   const inputRef = useRef<HTMLInputElement>(null)
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const platform = mediaInfo?.platform || null
   const platformStyle = PLATFORM_ICONS[platform?.id || 'other'] || PLATFORM_ICONS.other
-
-  // Telegram User detection
   const tgUser = (window as any).Telegram?.WebApp?.initDataUnsafe?.user
 
-  // Channel Membership Verification State
   const [isMember, setIsMember] = useState<boolean>(true)
   const [channelInfo, setChannelInfo] = useState<{ channel: string; channel_url: string }>({
     channel: '@toolboxkit',
     channel_url: 'https://t.me/toolboxkit',
   })
 
-  // Verify channel membership on mount
   useEffect(() => {
     if (tgUser?.id) {
       fetch(`${API_BASE}/api/telegram/check-membership?user_id=${tgUser.id}`)
@@ -156,7 +204,6 @@ export default function App() {
     }
   }, [tgUser?.id])
 
-  // ── Telegram Mini App & URL Auto-Load ───────────────────────
   useEffect(() => {
     const tg = (window as any).Telegram?.WebApp
     if (tg) {
@@ -165,17 +212,32 @@ export default function App() {
       try {
         tg.setHeaderColor?.('#F4F4F7')
         tg.setBackgroundColor?.('#F4F4F7')
-      } catch (e) {}
+      } catch {}
     }
 
     const params = new URLSearchParams(window.location.search)
     const initialUrl = params.get('url')
     if (initialUrl && initialUrl.trim().startsWith('http')) {
-      setUrlInput(initialUrl.trim())
+      const cleaned = initialUrl.trim()
+      setUrlInput(cleaned)
       setIsBoxGlow(true)
       setTimeout(() => setIsBoxGlow(false), 2000)
+      handleFetch(cleaned)
     }
   }, [])
+
+  // Keyboard navigation for lightbox
+  useEffect(() => {
+    if (lightboxIdx === null || !mediaInfo?.gallery_images?.length) return
+    const total = mediaInfo.gallery_images.length
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxIdx(null)
+      else if (e.key === 'ArrowRight') setLightboxIdx((prev) => (prev === null ? null : (prev + 1) % total))
+      else if (e.key === 'ArrowLeft') setLightboxIdx((prev) => (prev === null ? null : (prev - 1 + total) % total))
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lightboxIdx, mediaInfo])
 
   const triggerHaptic = (type: 'light' | 'medium' | 'heavy' | 'success' | 'error' = 'medium') => {
     try {
@@ -186,29 +248,44 @@ export default function App() {
       } else {
         tg.HapticFeedback.impactOccurred(type)
       }
-    } catch (e) {}
+    } catch {}
   }
 
-  // ── Category or Banner Select Handler ───────────────────────
+  const pushRecentHistory = (url: string, info: MediaInfo) => {
+    const item: RecentHistoryItem = {
+      url,
+      title: (info.title || 'Media').slice(0, 28),
+      platformId: info.platform?.id || 'other',
+      platformName: info.platform?.name || 'Media',
+    }
+    setRecentLinks((prev) => {
+      const next = [item, ...prev.filter((p) => p.url !== url)].slice(0, 5)
+      try {
+        localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }
+
   const handleCategorySelect = (type: string, promptText: string) => {
     triggerHaptic('light')
     setPlaceholder(promptText)
     setIsBoxGlow(true)
     setTimeout(() => setIsBoxGlow(false), 2200)
-
     inputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     inputRef.current?.focus()
     toast(`Paste your ${type.toUpperCase()} link!`, { icon: '🎯' })
   }
 
-  // ── Paste from Clipboard ────────────────────────────────────
+  // ── Paste & Auto-Fetch ───────────────────────────────────────
   const handlePaste = async () => {
     try {
       if (navigator.clipboard && navigator.clipboard.readText) {
-        const text = await navigator.clipboard.readText()
-        if (text && text.trim().startsWith('http')) {
-          setUrlInput(text.trim())
-          toast.success('Pasted link from clipboard!')
+        const text = (await navigator.clipboard.readText()).trim()
+        if (text.startsWith('http://') || text.startsWith('https://')) {
+          setUrlInput(text)
+          toast.success('Link pasted! Fetching media...')
+          handleFetch(text)
           return
         }
       }
@@ -225,9 +302,14 @@ export default function App() {
       toast.error('Please paste a video or photo link')
       return
     }
+    if (overrideUrl) {
+      setUrlInput(targetUrl)
+    }
 
     setIsFetching(true)
+    setFetchError(null)
     setMediaInfo(null)
+    setLightboxIdx(null)
     triggerHaptic('medium')
 
     try {
@@ -243,9 +325,10 @@ export default function App() {
       }
 
       const data: MediaInfo = await res.json()
+      if (!isMountedRef.current) return
       setMediaInfo(data)
+      pushRecentHistory(targetUrl, data)
 
-      // Dynamic Format Selection
       if (data.video_qualities && data.video_qualities.length > 0) {
         setMediaType('video')
         const preferred =
@@ -261,22 +344,134 @@ export default function App() {
         setSelectedQuality('320')
       }
 
+      triggerHaptic('success')
       toast.success(`${data.platform?.name || 'Media'} ready to download!`)
     } catch (err: any) {
-      toast.error(err.message || 'Failed to extract media', { duration: 5000 })
+      if (!isMountedRef.current) return
+      const msg = err.message || 'Failed to extract media'
+      setFetchError(msg)
+      triggerHaptic('error')
+      toast.error(msg, { duration: 4500 })
     } finally {
-      setIsFetching(false)
+      if (isMountedRef.current) setIsFetching(false)
     }
   }
 
-  // ── Single Main Media Download ──────────────────────────────
+  // ── Shared Async Job Download Runner (Zero Timeout + Live Progress) ──
+  const runDownloadJob = async (
+    payload: Record<string, any>,
+    fallbackFilename: string,
+    toastId: string,
+  ) => {
+    setJobProgress({
+      percent: 4,
+      stage: 'Initializing high-speed stream...',
+      speedText: '',
+      downloadedMb: 0,
+      totalMb: 0,
+    })
+
+    const createRes = await fetch(`${API_BASE}/api/downloader/jobs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (!createRes.ok) {
+      const errJson = await createRes.json().catch(() => ({}))
+      throw new Error(errJson.detail || 'Could not start download job')
+    }
+    const { job_id } = await createRes.json()
+
+    // Poll until completed or failed
+    let done = false
+    while (!done && isMountedRef.current) {
+      await new Promise((r) => setTimeout(r, 350))
+      const stRes = await fetch(`${API_BASE}/api/downloader/jobs/${job_id}`)
+      if (!stRes.ok) {
+        const errJson = await stRes.json().catch(() => ({}))
+        throw new Error(errJson.detail || 'Download job interrupted')
+      }
+      const st = await stRes.json()
+      if (!isMountedRef.current) return
+
+      setJobProgress({
+        percent: typeof st.percent === 'number' ? st.percent : 15,
+        stage: st.stage || 'Downloading...',
+        speedText: st.speed_text || '',
+        downloadedMb: st.downloaded_mb || 0,
+        totalMb: st.total_mb || 0,
+      })
+
+      toast.loading(
+        `${st.stage || 'Downloading...'}${st.percent ? ` (${Math.round(st.percent)}%)` : ''}`,
+        { id: toastId }
+      )
+
+      if (st.status === 'completed') {
+        done = true
+      } else if (st.status === 'failed') {
+        throw new Error(st.error || 'Download failed on server')
+      }
+    }
+
+    if (!isMountedRef.current) return
+    const fileRes = await fetch(`${API_BASE}/api/downloader/jobs/${job_id}/file`)
+    if (!fileRes.ok) {
+      const errJson = await fileRes.json().catch(() => ({}))
+      throw new Error(errJson.detail || 'Failed to retrieve downloaded file')
+    }
+    await triggerBrowserFileSave(fileRes, fallbackFilename)
+  }
+
+  // ── Main Video / Audio / Image Download ─────────────────────
   const handleDownloadMain = async () => {
     if (!mediaInfo || !urlInput.trim()) return
 
     setIsDownloading(true)
     const pName = platform?.name || 'Media'
     const tgUserId = (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id
-    const toastId = toast.loading(`Preparing ${pName} download...`)
+    const toastId = toast.loading(`Starting ${pName} download...`)
+
+    let ext = 'mp4'
+    if (mediaType === 'audio') ext = selectedQuality === 'wav' ? 'wav' : 'mp3'
+    else if (mediaType === 'image') ext = 'jpg'
+    const cleanTitle = (mediaInfo.title || 'media').replace(/[^a-zA-Z0-9_\-\s]/g, '_').trim().slice(0, 35)
+    const fallbackName = `${cleanTitle}_${selectedQuality}.${ext}`
+
+    try {
+      await runDownloadJob(
+        {
+          url: urlInput.trim(),
+          media_type: mediaType,
+          quality: selectedQuality,
+          title: mediaInfo.title,
+          telegram_user_id: tgUserId,
+        },
+        fallbackName,
+        toastId,
+      )
+
+      triggerHaptic('success')
+      const chatNote = tgUserId ? ' & sent to your Telegram chat!' : '!'
+      toast.success(`Download complete & saved${chatNote}`, { id: toastId, duration: 4000 })
+    } catch (err: any) {
+      triggerHaptic('error')
+      toast.error(err.message || 'Download failed', { id: toastId, duration: 6000 })
+    } finally {
+      if (isMountedRef.current) {
+        setIsDownloading(false)
+        setJobProgress(null)
+      }
+    }
+  }
+
+  // ── Single Photo Download from Carousel ─────────────────────
+  const handleDownloadSingleImage = async (img: GalleryImage) => {
+    if (!mediaInfo || !urlInput.trim()) return
+
+    setDownloadingImgId(img.id)
+    const toastId = toast.loading(`Saving Photo #${img.index}...`)
+    const tgUserId = (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id
 
     try {
       const res = await fetch(`${API_BASE}/api/downloader/download`, {
@@ -284,157 +479,76 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url: urlInput.trim(),
-          media_type: mediaType,
-          quality: selectedQuality,
+          media_type: 'image',
+          quality: 'orig',
+          image_url: img.url,
+          title: mediaInfo.title,
           telegram_user_id: tgUserId,
         }),
       })
-
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}))
-        throw new Error(errJson.detail || 'Download request failed')
+        throw new Error(errJson.detail || `Download failed for Photo #${img.index}`)
       }
 
-      const disposition = res.headers.get('content-disposition') || ''
-      let filename = ''
-      const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/)
-      if (utf8Match && utf8Match[1]) {
-        filename = decodeURIComponent(utf8Match[1])
-      } else {
-        const basicMatch = disposition.match(/filename="?([^";]+)"?/)
-        if (basicMatch && basicMatch[1]) {
-          filename = basicMatch[1]
-        }
-      }
-
-      if (!filename) {
-        let ext = 'mp4'
-        if (mediaType === 'audio') {
-          ext = selectedQuality === 'wav' ? 'wav' : 'mp3'
-        } else if (mediaType === 'image') {
-          ext = 'jpg'
-        }
-        const cleanTitle = (mediaInfo.title || 'media').replace(/[^a-zA-Z0-9_\-\s]/g, '_').trim().slice(0, 35)
-        filename = `${cleanTitle}_${selectedQuality}.${ext}`
-      }
-
-      const blob = await res.blob()
-      const downloadUrl = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = downloadUrl
-      a.download = filename
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(downloadUrl)
-
-      triggerHaptic('success')
-      const chatNote = tgUserId ? ' & sent to your Telegram chat!' : '!'
-      toast.success(`Download complete & saved${chatNote}`, { id: toastId, duration: 4000 })
-    } catch (err: any) {
-      const errMsg = err.message || 'Download failed'
-      triggerHaptic('error')
-      toast.error(errMsg, { id: toastId, duration: 6000 })
-    } finally {
-      setIsDownloading(false)
-    }
-  }
-
-  // ── Download Single Photo from Album ─────────────────────────
-  const downloadOneImageBlob = async (img: GalleryImage) => {
-    const tgUserId = (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id
-    const res = await fetch(`${API_BASE}/api/downloader/download`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: urlInput.trim(),
-        media_type: 'image',
-        quality: 'orig',
-        image_url: img.url,
-        telegram_user_id: tgUserId,
-      }),
-    })
-
-    if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}))
-      throw new Error(errJson.detail || `Download failed for Photo #${img.index}`)
-    }
-
-    const disposition = res.headers.get('content-disposition') || ''
-    let filename = ''
-    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/)
-    if (utf8Match && utf8Match[1]) {
-      filename = decodeURIComponent(utf8Match[1])
-    } else {
-      const basicMatch = disposition.match(/filename="?([^";]+)"?/)
-      if (basicMatch && basicMatch[1]) {
-        filename = basicMatch[1]
-      }
-    }
-
-    if (!filename) {
       const cleanTitle = (mediaInfo?.title || 'photo').replace(/[^a-zA-Z0-9_\-\s]/g, '_').trim().slice(0, 30)
-      filename = `${cleanTitle}_photo_${img.index}.${img.ext || 'jpg'}`
-    }
-
-    const blob = await res.blob()
-    const downloadUrl = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = downloadUrl
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(downloadUrl)
-  }
-
-  const handleDownloadSingleImage = async (img: GalleryImage) => {
-    if (!mediaInfo || !urlInput.trim()) return
-
-    setDownloadingImgId(img.id)
-    const toastId = toast.loading(`Downloading Photo #${img.index}...`)
-    try {
-      await downloadOneImageBlob(img)
-      toast.success(`Photo #${img.index} downloaded!`, { id: toastId })
+      await triggerBrowserFileSave(res, `${cleanTitle}_photo_${img.index}.${img.ext || 'jpg'}`)
+      triggerHaptic('success')
+      toast.success(`Photo #${img.index} saved!`, { id: toastId })
     } catch (err: any) {
+      triggerHaptic('error')
       toast.error(`Error: ${err.message}`, { id: toastId })
     } finally {
-      setDownloadingImgId(null)
+      if (isMountedRef.current) setDownloadingImgId(null)
     }
   }
 
-  const handleDownloadAllImages = async () => {
+  // ── Fast Concurrent Batch ZIP Download for Albums ───────────
+  const handleDownloadAlbumZip = async () => {
     if (!mediaInfo?.gallery_images?.length || !urlInput.trim()) return
 
     setDownloadingAll(true)
-    setDownloadProgress(0)
     const total = mediaInfo.gallery_images.length
-    const toastId = toast.loading(`Downloading all ${total} photos...`)
+    const toastId = toast.loading(`Packaging ${total} photos into ZIP...`)
+    const tgUserId = (window as any).Telegram?.WebApp?.initDataUnsafe?.user?.id
+    const cleanTitle = (mediaInfo.title || 'album').replace(/[^a-zA-Z0-9_\-\s]/g, '_').trim().slice(0, 30)
 
     try {
-      for (let i = 0; i < total; i++) {
-        const img = mediaInfo.gallery_images[i]
-        setDownloadProgress(i + 1)
-        await downloadOneImageBlob(img)
-        if (i < total - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 600))
-        }
-      }
-      toast.success(`All ${total} photos downloaded!`, { id: toastId })
+      await runDownloadJob(
+        {
+          url: urlInput.trim(),
+          media_type: 'album_zip',
+          quality: 'orig',
+          image_urls: mediaInfo.gallery_images.map((g) => g.url),
+          title: mediaInfo.title,
+          telegram_user_id: tgUserId,
+        },
+        `${cleanTitle}_${total}_photos.zip`,
+        toastId,
+      )
+      triggerHaptic('success')
+      toast.success(`All ${total} photos saved as ZIP!`, { id: toastId, duration: 4000 })
     } catch (err: any) {
+      triggerHaptic('error')
       toast.error(`Error: ${err.message}`, { id: toastId })
     } finally {
-      setDownloadingAll(false)
-      setDownloadProgress(0)
+      if (isMountedRef.current) {
+        setDownloadingAll(false)
+        setJobProgress(null)
+      }
     }
   }
 
   const hasVideo = mediaInfo && mediaInfo.video_qualities && mediaInfo.video_qualities.length > 0
   const hasAudio = mediaInfo && mediaInfo.audio_qualities && mediaInfo.audio_qualities.length > 0
   const hasImages = mediaInfo && mediaInfo.image_qualities && mediaInfo.image_qualities.length > 0
+  const activeLightboxImg =
+    lightboxIdx !== null && mediaInfo?.gallery_images?.[lightboxIdx]
+      ? mediaInfo.gallery_images[lightboxIdx]
+      : null
 
   return (
-    <div className="min-h-screen flex flex-col justify-between safe-top safe-bottom pb-28">
+    <div className="min-h-screen flex flex-col justify-between safe-top safe-bottom pb-32">
       <Toaster position="top-center" toastOptions={{ style: { borderRadius: '16px', background: '#0F0F12', color: '#fff', fontSize: '13px' } }} />
 
       {/* ── Mandatory Channel Membership Modal ─────────────────── */}
@@ -507,6 +621,68 @@ export default function App() {
         </div>
       )}
 
+      {/* ── Full-Screen Photo Lightbox Modal ──────────────────── */}
+      <AnimatePresence>
+        {activeLightboxImg && mediaInfo?.gallery_images && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col justify-between p-4 safe-top safe-bottom"
+            onClick={() => setLightboxIdx(null)}
+          >
+            <div className="flex items-center justify-between text-white" onClick={(e) => e.stopPropagation()}>
+              <span className="px-3 py-1 rounded-full bg-white/10 text-xs font-mono font-bold">
+                Photo #{activeLightboxImg.index} / {mediaInfo.gallery_images.length} • {activeLightboxImg.resolution}
+              </span>
+              <button
+                onClick={() => setLightboxIdx(null)}
+                className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-sm font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 flex items-center justify-center relative my-3 overflow-hidden" onClick={(e) => e.stopPropagation()}>
+              {mediaInfo.gallery_images.length > 1 && (
+                <button
+                  onClick={() => setLightboxIdx((prev) => (prev === null ? 0 : (prev - 1 + mediaInfo.gallery_images!.length) % mediaInfo.gallery_images!.length))}
+                  className="absolute left-1 sm:left-4 z-10 w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center text-lg border border-white/15"
+                >
+                  ‹
+                </button>
+              )}
+
+              <img
+                src={activeLightboxImg.url}
+                alt={activeLightboxImg.title}
+                referrerPolicy="no-referrer"
+                className="max-h-[75vh] max-w-full rounded-2xl object-contain shadow-2xl"
+              />
+
+              {mediaInfo.gallery_images.length > 1 && (
+                <button
+                  onClick={() => setLightboxIdx((prev) => (prev === null ? 0 : (prev + 1) % mediaInfo.gallery_images!.length))}
+                  className="absolute right-1 sm:right-4 z-10 w-10 h-10 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center text-lg border border-white/15"
+                >
+                  ›
+                </button>
+              )}
+            </div>
+
+            <div className="flex justify-center" onClick={(e) => e.stopPropagation()}>
+              <button
+                onClick={() => handleDownloadSingleImage(activeLightboxImg)}
+                disabled={downloadingImgId === activeLightboxImg.id}
+                className="px-6 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-display font-bold text-xs rounded-2xl shadow-lg flex items-center gap-2 active:scale-95 disabled:opacity-60"
+              >
+                <span>{downloadingImgId === activeLightboxImg.id ? '⏳ Saving Original...' : '⬇️ Save Original Quality'}</span>
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* ── Mobile Header ────────────────────────────────────── */}
       <header className="sticky top-0 z-30 bg-[#F4F4F7]/90 backdrop-blur-md border-b border-black/[0.06] px-4 py-3.5">
         <div className="max-w-xl mx-auto flex items-center justify-between">
@@ -519,7 +695,7 @@ export default function App() {
             <div>
               <h1 className="font-display font-bold text-sm text-[#0F0F12] leading-tight flex items-center gap-1.5">
                 All-in-One Downloader
-                <span className="text-[10px] px-1.5 py-0.2 bg-[#FF4D26]/10 text-[#FF4D26] font-mono rounded font-bold">PRO</span>
+                <span className="text-[10px] px-1.5 py-0.2 bg-[#FF4D26]/10 text-[#FF4D26] font-mono rounded font-bold">TURBO</span>
               </h1>
               <p className="text-[10px] text-neutral-400 font-medium">Up to 4K • Video, Audio & Albums</p>
             </div>
@@ -540,8 +716,6 @@ export default function App() {
 
       {/* ── Main Scrollable Body ─────────────────────────────── */}
       <main className="max-w-xl mx-auto w-full px-4 pt-4 space-y-4 flex-1">
-        
-        {/* ── Official Platform Brand Logos Marquee ──────────────────── */}
         <MarqueeLogos onSelect={handleCategorySelect} />
 
         {/* ── Input Card ─────────────────────────────────────── */}
@@ -554,7 +728,7 @@ export default function App() {
               onClick={handlePaste}
               className="text-[11px] font-display font-bold text-[#FF4D26] hover:underline flex items-center gap-1 active:scale-95"
             >
-              <span>📋</span> Paste Link
+              <span>📋</span> Paste & Fetch
             </button>
           </div>
 
@@ -579,7 +753,10 @@ export default function App() {
             />
             {urlInput && (
               <button
-                onClick={() => setUrlInput('')}
+                onClick={() => {
+                  setUrlInput('')
+                  setFetchError(null)
+                }}
                 className="text-neutral-400 hover:text-black text-xs font-bold p-1"
               >
                 ✕
@@ -608,14 +785,72 @@ export default function App() {
               </>
             )}
           </button>
+
+          {/* Recent Links Strip */}
+          {recentLinks.length > 0 && !isFetching && (
+            <div className="pt-1 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <span className="text-[10px] font-bold text-neutral-400 flex-shrink-0">Recent:</span>
+              {recentLinks.map((item) => {
+                const icon = PLATFORM_ICONS[item.platformId]?.emoji || '🌐'
+                return (
+                  <button
+                    key={item.url}
+                    onClick={() => handleFetch(item.url)}
+                    className="flex items-center gap-1 px-2.5 py-1 bg-[#F4F4F7] hover:bg-black/10 rounded-full text-[10px] font-semibold text-neutral-700 flex-shrink-0 transition active:scale-95"
+                  >
+                    <span>{icon}</span>
+                    <span className="max-w-[110px] truncate">{item.title}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </div>
 
-        {/* ── Beautiful Animated Loader during Fetching ─────────── */}
+        {/* ── Inline Diagnostic Error Card ──────────────────────── */}
+        <AnimatePresence>
+          {fetchError && !isFetching && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              className="bg-red-50/90 border border-red-200 rounded-[22px] p-4 space-y-2.5"
+            >
+              <div className="flex items-start gap-2.5">
+                <span className="text-lg">⚠️</span>
+                <div className="flex-1 min-w-0">
+                  <h4 className="font-display font-bold text-xs text-red-900">Could not extract link</h4>
+                  <p className="text-[11px] text-red-700 mt-0.5 leading-relaxed">{fetchError}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  onClick={() => handleFetch()}
+                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-[11px] font-bold transition active:scale-95"
+                >
+                  Retry
+                </button>
+                {urlInput.trim().startsWith('http') && (
+                  <a
+                    href={urlInput.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 bg-white border border-red-200 text-red-800 rounded-xl text-[11px] font-bold hover:bg-red-100/50 transition"
+                  >
+                    Open Original Post ↗
+                  </a>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* ── Animated Extraction Loader ────────────────────────── */}
         <AnimatePresence>
           {isFetching && <FetchingLoader />}
         </AnimatePresence>
 
-        {/* ── Extracted Media Details Card ───────────────────── */}
+        {/* ── Extracted Media Details Card ──────────────────────── */}
         <AnimatePresence>
           {mediaInfo && !isFetching && (
             <motion.div
@@ -660,7 +895,11 @@ export default function App() {
               {/* Media Preview Box */}
               <div className="flex gap-3.5 p-3 bg-[#FAFAFC] border border-black/[0.06] rounded-2xl items-center">
                 {mediaInfo.thumbnail && (
-                  <div className="w-24 h-20 rounded-xl overflow-hidden shadow-2xs flex-shrink-0 relative bg-neutral-900 flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => mediaInfo.gallery_images?.length ? setLightboxIdx(0) : null}
+                    className="w-24 h-20 rounded-xl overflow-hidden shadow-2xs flex-shrink-0 relative bg-neutral-900 flex items-center justify-center group"
+                  >
                     <img
                       src={mediaInfo.thumbnail}
                       alt={mediaInfo.title}
@@ -672,7 +911,7 @@ export default function App() {
                         {mediaInfo.duration_formatted}
                       </span>
                     )}
-                  </div>
+                  </button>
                 )}
                 <div className="flex-1 min-w-0 space-y-1">
                   <h3 className="font-display font-bold text-xs text-[#0F0F12] line-clamp-2 leading-tight">
@@ -683,6 +922,35 @@ export default function App() {
                   </p>
                 </div>
               </div>
+
+              {/* Live Job Progress Banner */}
+              {(isDownloading || downloadingAll) && jobProgress && (
+                <div className="p-3 bg-[#0F0F12] text-white rounded-2xl space-y-2 shadow-sm">
+                  <div className="flex items-center justify-between text-[11px] font-bold">
+                    <span className="truncate pr-2">{jobProgress.stage}</span>
+                    <span className="font-mono text-[#FF4D26] flex-shrink-0">
+                      {Math.round(jobProgress.percent)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-white/15 rounded-full overflow-hidden">
+                    <motion.div
+                      className="h-full bg-gradient-to-r from-[#FF4D26] to-emerald-400 rounded-full"
+                      initial={{ width: 0 }}
+                      animate={{ width: `${Math.min(100, Math.max(4, jobProgress.percent))}%` }}
+                      transition={{ duration: 0.25 }}
+                    />
+                  </div>
+                  {(jobProgress.speedText || jobProgress.downloadedMb > 0) && (
+                    <div className="flex items-center justify-between text-[10px] text-neutral-400 font-mono">
+                      <span>
+                        {jobProgress.downloadedMb.toFixed(1)} MB
+                        {jobProgress.totalMb > 0 ? ` / ${jobProgress.totalMb.toFixed(1)} MB` : ''}
+                      </span>
+                      {jobProgress.speedText && <span className="text-emerald-400">{jobProgress.speedText}</span>}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* TeraBox Fast Download Direct Card */}
               {platform?.id === 'terabox' && (
@@ -787,7 +1055,7 @@ export default function App() {
                               </span>
                             )}
                           </div>
-                          <span className={`text-[10px] mt-0.5 block ${isSel ? 'text-neutral-400' : 'text-neutral-400'}`}>
+                          <span className="text-[10px] mt-0.5 block text-neutral-400">
                             {q.filesize_mb > 0 ? `~${q.filesize_mb} MB` : 'MP4'}
                           </span>
                         </button>
@@ -812,7 +1080,7 @@ export default function App() {
                               {q.bitrate}
                             </span>
                           </div>
-                          <span className={`text-[10px] mt-0.5 truncate block ${isSel ? 'text-neutral-400' : 'text-neutral-400'}`}>
+                          <span className="text-[10px] mt-0.5 truncate block text-neutral-400">
                             {q.quality_label}
                           </span>
                         </button>
@@ -837,7 +1105,7 @@ export default function App() {
                               {img.ext}
                             </span>
                           </div>
-                          <span className={`text-[10px] mt-0.5 truncate block ${isSel ? 'text-neutral-400' : 'text-neutral-400'}`}>
+                          <span className="text-[10px] mt-0.5 truncate block text-neutral-400">
                             {img.quality_label || 'Original Photo'}
                           </span>
                         </button>
@@ -849,47 +1117,54 @@ export default function App() {
               {/* ── Multi-Image Album Gallery Grid ──────────────── */}
               {mediaInfo.gallery_images && mediaInfo.gallery_images.length > 1 && (
                 <div className="pt-4 border-t border-black/[0.08] space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div>
                       <h4 className="font-display font-bold text-xs text-[#0F0F12] flex items-center gap-1.5">
                         <span>📸</span> Album Gallery ({mediaInfo.gallery_images.length} Photos)
                       </h4>
-                      <p className="text-[10px] text-neutral-400">Download single photos or all at once</p>
+                      <p className="text-[10px] text-neutral-400">Tap any photo to zoom or batch save as ZIP</p>
                     </div>
 
                     <button
-                      onClick={handleDownloadAllImages}
-                      disabled={downloadingAll || downloadingImgId !== null}
-                      className="px-3 py-1.5 bg-[#0F0F12] text-white rounded-xl text-[11px] font-display font-bold hover:bg-[#FF4D26] disabled:opacity-50 transition-all flex items-center gap-1 shadow-xs active:scale-95"
+                      onClick={handleDownloadAlbumZip}
+                      disabled={downloadingAll || downloadingImgId !== null || isDownloading}
+                      className="px-3.5 py-2 bg-[#0F0F12] text-white rounded-xl text-[11px] font-display font-bold hover:bg-[#FF4D26] disabled:opacity-50 transition-all flex items-center gap-1.5 shadow-xs active:scale-95 flex-shrink-0"
                     >
                       {downloadingAll ? (
                         <>
                           <motion.span animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}>
                             ⏳
                           </motion.span>
-                          <span>({downloadProgress}/{mediaInfo.gallery_images.length})</span>
+                          <span>{Math.round(jobProgress?.percent || 0)}%</span>
                         </>
                       ) : (
-                        <span>Download All</span>
+                        <>
+                          <span>📦</span>
+                          <span>Save All (ZIP)</span>
+                        </>
                       )}
                     </button>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    {mediaInfo.gallery_images.map((img) => {
+                    {mediaInfo.gallery_images.map((img, idx) => {
                       const isDownloadingThis = downloadingImgId === img.id
                       return (
                         <div
                           key={img.id}
                           className="bg-[#FAFAFC] border border-black/[0.08] rounded-2xl p-2 flex flex-col justify-between space-y-2 shadow-2xs"
                         >
-                          <div className="relative aspect-[3/4] rounded-xl overflow-hidden bg-neutral-900 flex items-center justify-center">
+                          <button
+                            type="button"
+                            onClick={() => setLightboxIdx(idx)}
+                            className="relative aspect-[3/4] rounded-xl overflow-hidden bg-neutral-900 flex items-center justify-center group cursor-pointer"
+                          >
                             <img
                               src={img.preview_url || img.url}
                               alt={img.title}
                               loading="lazy"
                               referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                             />
                             <span className="absolute top-1.5 left-1.5 px-1.5 py-0.2 bg-black/80 text-white text-[9px] font-mono font-bold rounded">
                               #{img.index}
@@ -897,7 +1172,7 @@ export default function App() {
                             <span className="absolute top-1.5 right-1.5 px-1.5 py-0.2 bg-emerald-500/90 text-white text-[8px] font-bold rounded uppercase">
                               {img.ext}
                             </span>
-                          </div>
+                          </button>
 
                           <button
                             onClick={() => handleDownloadSingleImage(img)}
@@ -928,18 +1203,25 @@ export default function App() {
         {/* ── Sliding Banner Section (Carousel) ───────────────── */}
         <SlidingBanner onSelectType={(type, prompt) => handleCategorySelect(type, prompt || 'Paste your link...')} />
 
-        {/* ── Category Cards Grid (Video, Audio, Cloud, Images) ── */}
+        {/* ── Category Cards Grid ──────────────────────────────── */}
         <CategoryCards onSelect={(type, prompt) => handleCategorySelect(type, prompt)} />
-
       </main>
 
       {/* ── Mobile Sticky Bottom Action Bar ───────────────────── */}
       {mediaInfo && (
         <div className="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-black/[0.08] p-3 safe-bottom z-40">
+          {isDownloading && jobProgress && (
+            <div className="max-w-xl mx-auto mb-2 h-1 bg-neutral-200 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-200"
+                style={{ width: `${Math.min(100, Math.max(5, jobProgress.percent))}%` }}
+              />
+            </div>
+          )}
           <div className="max-w-xl mx-auto flex items-center gap-3">
             <div className="flex-1 min-w-0">
               <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider block">
-                Selected
+                {isDownloading && jobProgress ? jobProgress.stage : 'Selected'}
               </span>
               <p className="text-xs font-display font-bold text-[#0F0F12] truncate">
                 {platform?.name} {mediaType.toUpperCase()} ({selectedQuality === '9999' ? 'Best' : selectedQuality}
@@ -947,27 +1229,37 @@ export default function App() {
               </p>
             </div>
 
-            <button
-              onClick={handleDownloadMain}
-              disabled={isDownloading}
-              className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs rounded-2xl disabled:opacity-50 transition-all flex items-center gap-2 shadow-md active:scale-95 flex-shrink-0"
-            >
-              {isDownloading ? (
-                <>
-                  <motion.span animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}>
-                    ⏳
-                  </motion.span>
-                  <span>Downloading...</span>
-                </>
-              ) : (
-                <>
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                  </svg>
-                  <span>Download</span>
-                </>
-              )}
-            </button>
+            {mediaInfo.is_multi_image && !hasVideo && mediaInfo.gallery_images && mediaInfo.gallery_images.length > 1 ? (
+              <button
+                onClick={handleDownloadAlbumZip}
+                disabled={downloadingAll || isDownloading}
+                className="px-5 py-3 bg-[#FF4D26] hover:bg-[#E03A14] text-white font-display font-bold text-xs rounded-2xl disabled:opacity-50 transition-all flex items-center gap-2 shadow-md active:scale-95 flex-shrink-0"
+              >
+                <span>{downloadingAll ? `📦 ${Math.round(jobProgress?.percent || 0)}%` : `📦 All (${mediaInfo.gallery_images.length}) ZIP`}</span>
+              </button>
+            ) : (
+              <button
+                onClick={handleDownloadMain}
+                disabled={isDownloading || downloadingAll}
+                className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs rounded-2xl disabled:opacity-50 transition-all flex items-center gap-2 shadow-md active:scale-95 flex-shrink-0"
+              >
+                {isDownloading ? (
+                  <>
+                    <motion.span animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}>
+                      ⏳
+                    </motion.span>
+                    <span>{jobProgress ? `${Math.round(jobProgress.percent)}%` : 'Downloading...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                    <span>Download</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
       )}
