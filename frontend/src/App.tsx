@@ -438,12 +438,19 @@ export default function App() {
     const cleanTitle = (mediaInfo.title || 'media').replace(/[^a-zA-Z0-9_\-\s]/g, '_').trim().slice(0, 35)
     const fallbackName = `${cleanTitle}_${selectedQuality}.${ext}`
 
+    const selectedImageUrl =
+      mediaType === 'image'
+        ? mediaInfo.image_qualities?.find((q) => q.format_id === selectedQuality)?.url ||
+          mediaInfo.gallery_images?.[0]?.url
+        : undefined
+
     try {
       await runDownloadJob(
         {
           url: urlInput.trim(),
           media_type: mediaType,
           quality: selectedQuality,
+          image_url: selectedImageUrl,
           title: mediaInfo.title,
           telegram_user_id: tgUserId,
         },
@@ -494,7 +501,8 @@ export default function App() {
       const cleanTitle = (mediaInfo?.title || 'photo').replace(/[^a-zA-Z0-9_\-\s]/g, '_').trim().slice(0, 30)
       await triggerBrowserFileSave(res, `${cleanTitle}_photo_${img.index}.${img.ext || 'jpg'}`)
       triggerHaptic('success')
-      toast.success(`Photo #${img.index} saved!`, { id: toastId })
+      const chatNote = tgUserId ? ' & sent to your Telegram chat!' : '!'
+      toast.success(`Photo #${img.index} saved${chatNote}`, { id: toastId })
     } catch (err: any) {
       triggerHaptic('error')
       toast.error(`Error: ${err.message}`, { id: toastId })

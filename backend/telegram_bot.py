@@ -74,6 +74,7 @@ class TelegramBotService:
         self.required_channel_url = os.getenv("REQUIRED_CHANNEL_URL", "https://t.me/toolboxkit").strip()
         self._polling_task: Optional[asyncio.Task] = None
         self._is_polling = False
+        self._last_admin_warn_ts = 0.0
 
     @property
     def is_configured(self) -> bool:
@@ -192,11 +193,14 @@ class TelegramBotService:
                 
                 desc = res_data.get("description", "")
                 if "member list is inaccessible" in desc or "chat not found" in desc:
-                    logger.warning(
-                        f"⚠️ Cannot check channel member: {desc}. "
-                        f"Please ensure @{self.bot_username} is added as an Administrator in {self.required_channel}."
-                    )
-                    # Don't block users if bot hasn't been granted admin rights yet
+                    now = time.time()
+                    if now - self._last_admin_warn_ts > 300.0:
+                        self._last_admin_warn_ts = now
+                        logger.warning(
+                            f"⚠️ Cannot verify channel membership ({desc}). "
+                            f"Open {self.required_channel} → Administrators → Add @{self.bot_username} as Administrator to enforce membership."
+                        )
+                    # Don't lock out users before the bot has been added as channel admin
                     return True
                 return False
         except Exception as e:

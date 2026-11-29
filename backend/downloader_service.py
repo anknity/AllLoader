@@ -170,15 +170,23 @@ def _emit_progress(
         pass
 
 
-def _curl_cffi_get(url: str, headers: Optional[dict] = None, timeout: float = 10.0):
+def _curl_cffi_get(url: str, headers: Optional[dict] = None, timeout: float = 10.0, **kwargs):
     """Perform an HTTP GET with Chrome TLS impersonation if curl_cffi is available, falling back to httpx."""
     req_headers = {"User-Agent": DEFAULT_BROWSER_UA, **(headers or {})}
     try:
         from curl_cffi import requests as c_req
-        return c_req.get(url, headers=req_headers, impersonate="chrome", timeout=timeout)
+        return c_req.get(
+            url,
+            headers=req_headers,
+            impersonate="chrome",
+            timeout=timeout,
+            allow_redirects=True,
+            **kwargs,
+        )
     except Exception:
         with httpx.Client(follow_redirects=True, timeout=timeout) as client:
-            return client.get(url, headers=req_headers)
+            params = kwargs.get("params")
+            return client.get(url, headers=req_headers, params=params)
 
 
 def detect_platform(url: str) -> dict:
@@ -542,6 +550,21 @@ def normalize_media_url(url: str) -> str:
             clean = f"https://www.threads.net{parsed.path}"
             if parsed.query:
                 clean += f"?{parsed.query}"
+
+        # Resolve Pinterest short links (pin.it/<code_or_slug>) -> canonical pinterest.com/pin/<id>/
+        elif host in ("pin.it", "www.pin.it"):
+            cached_red = _cache_get(_REDIRECT_CACHE, clean)
+            if cached_red and cached_red.get("url"):
+                return cached_red["url"]
+            try:
+                res = _curl_cffi_get(clean, timeout=8.0)
+                resolved = str(getattr(res, "url", "") or "")
+                if "pinterest." in resolved:
+                    canonical = resolved.split("?")[0]
+                    _cache_set(_REDIRECT_CACHE, clean, {"url": canonical})
+                    clean = canonical
+            except Exception:
+                pass
 
         # Resolve Instagram share links (/share/<token>) or instagr.am to canonical /p/ or /reel/ URL
         elif ("instagram.com" in host or host == "instagr.am") and ("/share/" in parsed.path or host == "instagr.am"):
@@ -1186,6 +1209,224 @@ def _extract_threads_post(url: str) -> Optional[dict]:
     }
 
 
+def _extract_pinterest_pin(url: str) -> Optional[dict]:
+    """
+    Extract exact high-resolution images, multi-photo Idea/Carousel albums, or MP4/HLS videos
+    directly from Pinterest's PinResource JSON API. Avoids CSS UI sprite false-positives and
+    gets the true original extension (.jpg / .png / .webp / .gif) without 403 guesswork.
+    """
+    m = re.search(r"/pin/(?:[\w-]+--)?(\d+)", url)
+    if not m:
+        return None
+    pin_id = m.group(1)
+
+    try:
+        api_url = "https://www.pinterest.com/resource/PinResource/get/"
+        params = {
+            "data": json.dumps({
+                "options": {
+                    "field_set_key": "unauth_react_main_pin",
+                    "id": pin_id,
+                }
+            })
+        }
+        resp = _curl_cffi_get(
+            api_url,
+            headers={
+                "X-Pinterest-PWS-Handler": "www/[username].js",
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+                "Referer": "https://www.pinterest.com/",
+            },
+            timeout=12.0,
+            params=params,
+        )
+        if getattr(resp, "status_code", 0) != 200:
+            return None
+        data = (resp.json().get("resource_response") or {}).get("data")
+        if not isinstance(data, dict):
+            return None
+    except Exception as e:
+        logger.debug(f"Pinterest PinResource API fallback error for {pin_id}: {e}")
+        return None
+
+    title = (
+        (data.get("title") or data.get("grid_title") or data.get("seo_alt_text") or "").strip()
+        or "Pinterest Pin"
+    )
+    description = (data.get("description") or data.get("seo_description") or "").strip()[:300]
+    attrib = data.get("closeup_attribution") or {}
+    channel = (attrib.get("full_name") or attrib.get("username") or "Pinterest Creator") if isinstance(attrib, dict) else "Pinterest Creator"
+
+    gallery_images: list[dict] = []
+    image_qualities: list[dict] = []
+    seen_img_urls: set[str] = set()
+
+    def _pick_best_image_entry(img_dict: dict) -> tuple[str, str, int, int]:
+        if not isinstance(img_dict, dict):
+            return "", "", 0, 0
+        best = img_dict.get("orig") or img_dict.get("1200x") or img_dict.get("736x") or img_dict.get("564x")
+        if not isinstance(best, dict) or not best.get("url"):
+            candidates = [v for v in img_dict.values() if isinstance(v, dict) and v.get("url")]
+            if not candidates:
+                return "", "", 0, 0
+            candidates.sort(key=lambda c: (c.get("width") or 0) * (c.get("height") or 0))
+            best = candidates[-1]
+        best_url = best.get("url") or ""
+        prev_obj = img_dict.get("736x") or img_dict.get("564x") or best
+        prev_url = (prev_obj.get("url") if isinstance(prev_obj, dict) else "") or best_url
+        return best_url, prev_url, int(best.get("width") or 0), int(best.get("height") or 0)
+
+    def _add_gallery_item(img_url: str, prev_url: str, w: int, h: int):
+        if not img_url or img_url in seen_img_urls:
+            return
+        seen_img_urls.add(img_url)
+        idx = len(gallery_images)
+        ext = img_url.split("?")[0].rsplit(".", 1)[-1].lower()
+        if ext not in ("jpg", "jpeg", "png", "webp", "gif", "avif"):
+            ext = "jpg"
+        elif ext == "jpeg":
+            ext = "jpg"
+        gallery_images.append({
+            "id": f"img_{idx}",
+            "index": idx + 1,
+            "url": img_url,
+            "preview_url": prev_url or img_url,
+            "resolution": f"{w}x{h}" if w and h else "Original Ultra HD",
+            "ext": ext,
+            "title": f"Photo #{idx + 1}" if idx > 0 or len(gallery_images) > 0 else title,
+        })
+
+    # 1. Check multi-slide Carousel Pins
+    carousel_slots = ((data.get("carousel_data") or {}).get("carousel_slots")) or []
+    for slot in carousel_slots:
+        if isinstance(slot, dict):
+            u, pu, w, h = _pick_best_image_entry(slot.get("images") or {})
+            _add_gallery_item(u, pu, w, h)
+
+    # 2. Check Video streams (standard video pins + Idea/Story pin video blocks)
+    video_qualities: list[dict] = []
+    mp4_variants: list[dict] = []
+    hls_fallback_url = ""
+    duration = 0
+
+    def _collect_video_list(vlist: dict):
+        nonlocal duration, hls_fallback_url
+        if not isinstance(vlist, dict):
+            return
+        seen_h: set[int] = {q["height"] for q in video_qualities}
+        for fmt_id, fdict in vlist.items():
+            if not isinstance(fdict, dict) or not fdict.get("url"):
+                continue
+            vurl = fdict["url"]
+            dur_ms = fdict.get("duration") or 0
+            if dur_ms and not duration:
+                duration = int(round(dur_ms / 1000.0)) if dur_ms > 500 else int(dur_ms)
+            vh = int(fdict.get("height") or 720)
+            if ".m3u8" in vurl.lower() or "hls" in fmt_id.lower():
+                if not hls_fallback_url:
+                    hls_fallback_url = vurl
+                continue
+            mp4_variants.append({"height": vh, "url": vurl, "bitrate": int(fdict.get("width") or 0) * vh})
+            if vh not in seen_h:
+                seen_h.add(vh)
+                video_qualities.append({
+                    "format_id": fmt_id,
+                    "resolution": f"{vh}p",
+                    "height": vh,
+                    "ext": "mp4",
+                    "filesize_mb": 0,
+                })
+
+    _collect_video_list((data.get("videos") or {}).get("video_list") or {})
+
+    # 3. Check Story / Idea Pin pages (both multi-page photos and embedded video blocks)
+    story_pages = ((data.get("story_pin_data") or {}).get("pages")) or []
+    for page in story_pages:
+        if not isinstance(page, dict):
+            continue
+        p_imgs = (page.get("image") or {}).get("images") or {}
+        if p_imgs:
+            u, pu, w, h = _pick_best_image_entry(p_imgs)
+            _add_gallery_item(u, pu, w, h)
+        for block in page.get("blocks") or []:
+            if not isinstance(block, dict):
+                continue
+            b_vid = (block.get("video") or {}).get("video_list") or {}
+            if b_vid:
+                _collect_video_list(b_vid)
+            b_img = (block.get("image") or {}).get("images") or {}
+            if b_img:
+                u, pu, w, h = _pick_best_image_entry(b_img)
+                _add_gallery_item(u, pu, w, h)
+
+    # 4. Primary pin image (when not already added by carousel/story or if story only had cover)
+    if not gallery_images and data.get("images"):
+        u, pu, w, h = _pick_best_image_entry(data["images"])
+        _add_gallery_item(u, pu, w, h)
+
+    if not video_qualities and not hls_fallback_url and not gallery_images:
+        return None
+
+    if mp4_variants:
+        mp4_variants.sort(key=lambda x: x["height"], reverse=True)
+        video_qualities.sort(key=lambda x: x["height"], reverse=True)
+        _cache_set(_FALLBACK_STREAMS, url, {"mp4_variants": mp4_variants})
+    elif hls_fallback_url:
+        _cache_set(_FALLBACK_STREAMS, url, {"ytdlp_url": hls_fallback_url})
+        video_qualities.append({
+            "format_id": "hls-best",
+            "resolution": "1080p",
+            "height": 1080,
+            "ext": "mp4",
+            "filesize_mb": 0,
+        })
+
+    if gallery_images:
+        if len(gallery_images) == 1:
+            gallery_images[0]["title"] = title
+        g0 = gallery_images[0]
+        image_qualities.append({
+            "format_id": "image-orig",
+            "resolution": "Original Ultra HD (All)" if len(gallery_images) > 1 else (
+                f"Original ({g0['resolution']})" if "x" in g0["resolution"] else "Original Ultra HD"
+            ),
+            "width": 2160,
+            "height": 3840,
+            "ext": g0["ext"],
+            "filesize_mb": 0,
+            "url": g0["url"],
+            "quality_label": (
+                f"Album of {len(gallery_images)} Photos (Max Resolution)"
+                if len(gallery_images) > 1
+                else f"Original Uncompressed Pin ({g0['ext'].upper()})"
+            ),
+        })
+
+    is_image_only = len(video_qualities) == 0 and len(gallery_images) > 0
+    return {
+        "id": pin_id,
+        "title": title[:120],
+        "channel": channel,
+        "duration_seconds": duration,
+        "duration_formatted": format_seconds(duration),
+        "view_count": 0,
+        "like_count": int(data.get("repin_count") or 0),
+        "thumbnail": gallery_images[0]["preview_url"] if gallery_images else "",
+        "platform": {"id": "pinterest", "name": "Pinterest", "color": "#E60023"},
+        "webpage_url": f"https://www.pinterest.com/pin/{pin_id}/",
+        "description": description or (f"Pinterest Album • {len(gallery_images)} High-Resolution Photos" if len(gallery_images) > 1 else "Pinterest High-Resolution Pin"),
+        "is_image_only": is_image_only,
+        "is_multi_image": len(gallery_images) > 1,
+        "gallery_images": gallery_images,
+        "video_qualities": video_qualities,
+        "audio_qualities": [
+            {"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps (High Quality MP3)"},
+            {"format": "wav", "bitrate": "lossless", "quality_label": "Lossless WAV (Studio Audio)"},
+        ] if video_qualities else [],
+        "image_qualities": image_qualities,
+    }
+
+
 def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
     """
     Extract high-resolution image assets for image posts, Pinterest pins,
@@ -1217,125 +1458,149 @@ def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
 
     if has_img_ext or is_known_host:
         try:
-            with httpx.Client(follow_redirects=True, timeout=15.0) as client:
-                r = client.get(url, headers=headers)
-                c_type = r.headers.get("content-type", "").lower()
-                if r.status_code == 200 and ("image/" in c_type or has_img_ext):
-                    try:
-                        img = Image.open(io.BytesIO(r.content))
-                        w, h = img.size
-                        fmt = (img.format or "jpg").lower()
-                        ext = "jpg" if fmt in ("jpeg", "jpg") else fmt
-                    except Exception:
-                        w, h = (0, 0)
-                        ext = "jpg"
+            r = _curl_cffi_get(url, headers=headers, timeout=15.0)
+            c_type = r.headers.get("content-type", "").lower()
+            if r.status_code == 200 and ("image/" in c_type or has_img_ext):
+                try:
+                    img = Image.open(io.BytesIO(r.content))
+                    w, h = img.size
+                    fmt = (img.format or "jpg").lower()
+                    ext = "jpg" if fmt in ("jpeg", "jpg") else fmt
+                except Exception:
+                    w, h = (0, 0)
+                    ext = "jpg"
 
-                    size_mb = round(len(r.content) / (1024 * 1024), 2)
-                    clean_name = os.path.basename(url.split("?")[0]) or "Direct Image"
-                    title = clean_name if len(clean_name) > 3 else "High-Resolution Photo"
+                size_mb = round(len(r.content) / (1024 * 1024), 2)
+                clean_name = os.path.basename(url.split("?")[0]) or "Direct Image"
+                title = clean_name if len(clean_name) > 3 else "High-Resolution Photo"
 
-                    image_qualities.append({
-                        "format_id": "image-orig",
-                        "resolution": f"Original ({w}x{h})" if w and h else "Original Ultra HD",
-                        "width": w,
-                        "height": h,
-                        "ext": ext,
-                        "filesize_mb": size_mb,
-                        "url": str(r.url),
-                        "quality_label": f"Lossless Master ({ext.upper()})",
-                    })
-                    gallery_images.append({
-                        "id": "img_0",
-                        "index": 1,
-                        "url": str(r.url),
-                        "preview_url": str(r.url),
-                        "resolution": f"{w}x{h}" if w and h else "Original",
-                        "ext": ext,
-                        "title": title,
-                    })
-                    thumbnail = str(r.url)
-                    return {
-                        "title": title,
-                        "thumbnail": thumbnail,
-                        "image_qualities": image_qualities,
-                        "gallery_images": gallery_images,
-                    }
+                image_qualities.append({
+                    "format_id": "image-orig",
+                    "resolution": f"Original ({w}x{h})" if w and h else "Original Ultra HD",
+                    "width": w,
+                    "height": h,
+                    "ext": ext,
+                    "filesize_mb": size_mb,
+                    "url": str(r.url),
+                    "quality_label": f"Lossless Master ({ext.upper()})",
+                })
+                gallery_images.append({
+                    "id": "img_0",
+                    "index": 1,
+                    "url": str(r.url),
+                    "preview_url": str(r.url),
+                    "resolution": f"{w}x{h}" if w and h else "Original",
+                    "ext": ext,
+                    "title": title,
+                })
+                thumbnail = str(r.url)
+                return {
+                    "title": title,
+                    "thumbnail": thumbnail,
+                    "image_qualities": image_qualities,
+                    "gallery_images": gallery_images,
+                }
         except Exception as e:
             logger.debug(f"Direct image probe error: {e}")
 
-    # 2. Pinterest Pins (handles single pins, carousels & multi-image story pins)
+    # 2. Pinterest Pins (uses PinResource JSON API first, then clean HTML fallback)
     if platform_id == "pinterest" or "pin.it" in url or "pinterest." in url:
+        pin_data = _extract_pinterest_pin(url)
+        if pin_data and pin_data.get("gallery_images"):
+            return {
+                "title": pin_data["title"],
+                "thumbnail": pin_data["thumbnail"],
+                "image_qualities": pin_data["image_qualities"],
+                "gallery_images": pin_data["gallery_images"],
+            }
         try:
-            with httpx.Client(follow_redirects=True, timeout=15.0) as client:
-                r = client.get(url, headers=headers)
-                html = r.text
+            r = _curl_cffi_get(url, headers=headers, timeout=15.0)
+            html = getattr(r, "text", "") or ""
 
-                title_match = re.search(r'<meta property="og:title" content="([^"]+)"', html)
-                if title_match:
-                    title = title_match.group(1).strip()
-                else:
-                    title_tag = re.search(r"<title>([^<]+)</title>", html)
-                    if title_tag:
-                        clean = title_tag.group(1).replace("\n", " ").strip()
-                        clean = re.sub(r"\s*\|\s*(Pinterest|Salva).*$", "", clean, flags=re.I).strip()
-                        if clean:
-                            title = clean
+            title_match = (
+                re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', html)
+                or re.search(r'<meta[^>]+content="([^"]+)"[^>]+property="og:title"', html)
+            )
+            if title_match:
+                title = title_match.group(1).strip()
+            else:
+                title_tag = re.search(r"<title>([^<]+)</title>", html)
+                if title_tag:
+                    clean = title_tag.group(1).replace("\n", " ").strip()
+                    clean = re.sub(r"\s*\|\s*(Pinterest|Salva).*$", "", clean, flags=re.I).strip()
+                    if clean:
+                        title = clean
 
-                pattern = r"https://i\.pinimg\.com/(?:originals|\d+x\d*)/([0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{32}\.(?:jpg|jpeg|png|webp))"
-                matches = list(dict.fromkeys(re.findall(pattern, html)))
+            # Prioritize og:image (actual pin asset) and skip Pinterest CSS UI sprites
+            ignored_hashes = {"d53b014d86a6b6761bf649a0ed813c2b"}
+            og_img_match = (
+                re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', html)
+                or re.search(r'<meta[^>]+content="([^"]+)"[^>]+property="og:image"', html)
+            )
 
-                for i, path in enumerate(matches):
-                    orig_url = f"https://i.pinimg.com/originals/{path}"
-                    preview_url = f"https://i.pinimg.com/736x/{path}"
-                    ext = path.split(".")[-1]
+            # Group URLs by 32-hex asset stem so originals + resized thumbs don't create duplicates
+            assets_by_hash: dict[str, dict[str, str]] = {}
+            full_pattern = r"https://i\.pinimg\.com/(originals|\d+x\d*)/([0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{2}/([0-9a-f]{32}))\.(jpg|jpeg|png|webp|gif)"
+            for size_tier, stem_path, img_hash, ext in re.findall(full_pattern, html, flags=re.I):
+                if img_hash.lower() in ignored_hashes:
+                    continue
+                full_u = f"https://i.pinimg.com/{size_tier}/{stem_path}.{ext}"
+                entry = assets_by_hash.setdefault(stem_path, {})
+                if size_tier == "originals":
+                    entry["orig"] = full_u
+                    entry["ext"] = "jpg" if ext.lower() == "jpeg" else ext.lower()
+                elif size_tier in ("1200x", "736x", "564x") and "preview" not in entry:
+                    entry["preview"] = full_u
+                elif "fallback" not in entry:
+                    entry["fallback"] = full_u
 
+            if not assets_by_hash and og_img_match:
+                base_img = og_img_match.group(1)
+                orig_img = re.sub(r"/\d+x(\d+)?/", "/originals/", base_img)
+                ext = orig_img.split("?")[0].rsplit(".", 1)[-1].lower()
+                if ext not in ("jpg", "png", "webp", "gif"):
+                    ext = "jpg"
+                gallery_images.append({
+                    "id": "img_0",
+                    "index": 1,
+                    "url": orig_img,
+                    "preview_url": base_img,
+                    "resolution": "Original Ultra HD",
+                    "ext": ext,
+                    "title": title,
+                })
+            else:
+                # Cap fallback HTML scrape to avoid pulling unrelated "More like this" feed pins
+                for i, (stem_path, entry) in enumerate(list(assets_by_hash.items())[:10]):
+                    preview_url = entry.get("preview") or f"https://i.pinimg.com/736x/{stem_path}.jpg"
+                    orig_url = entry.get("orig") or re.sub(r"/\d+x\d*/", "/originals/", entry.get("preview") or entry.get("fallback") or preview_url)
+                    ext = entry.get("ext") or orig_url.rsplit(".", 1)[-1].lower()
                     gallery_images.append({
                         "id": f"img_{i}",
                         "index": i + 1,
                         "url": orig_url,
                         "preview_url": preview_url,
                         "resolution": "Original Ultra HD",
-                        "ext": ext,
-                        "title": f"Photo #{i + 1}",
+                        "ext": "jpg" if ext == "jpeg" else ext,
+                        "title": title if len(assets_by_hash) == 1 else f"Photo #{i + 1}",
                     })
 
-                if gallery_images:
-                    thumbnail = gallery_images[0]["preview_url"]
-                    image_qualities.append({
-                        "format_id": "image-orig",
-                        "resolution": "Original Ultra HD (All)",
-                        "width": 2160,
-                        "height": 3840,
-                        "ext": "jpg",
-                        "filesize_mb": 0,
-                        "url": gallery_images[0]["url"],
-                        "quality_label": f"Album of {len(gallery_images)} Photos (Max Resolution)",
-                    })
-                else:
-                    img_match = re.search(r'<meta property="og:image" content="([^"]+)"', html)
-                    if img_match:
-                        base_img = img_match.group(1)
-                        orig_img = re.sub(r"/\d+x(\d+)?/", "/originals/", base_img)
-                        thumbnail = orig_img
-                        image_qualities.append({
-                            "format_id": "image-orig",
-                            "resolution": "Original Ultra HD",
-                            "width": 2160,
-                            "height": 3840,
-                            "ext": "jpg",
-                            "filesize_mb": 0,
-                            "url": orig_img,
-                            "quality_label": "Original Uncompressed Pin",
-                        })
-                        gallery_images.append({
-                            "id": "img_0",
-                            "index": 1,
-                            "url": orig_img,
-                            "preview_url": base_img,
-                            "resolution": "Original Ultra HD",
-                            "ext": "jpg",
-                            "title": title,
-                        })
+            if gallery_images:
+                thumbnail = gallery_images[0]["preview_url"]
+                image_qualities.append({
+                    "format_id": "image-orig",
+                    "resolution": "Original Ultra HD (All)" if len(gallery_images) > 1 else "Original Ultra HD",
+                    "width": 2160,
+                    "height": 3840,
+                    "ext": gallery_images[0]["ext"],
+                    "filesize_mb": 0,
+                    "url": gallery_images[0]["url"],
+                    "quality_label": (
+                        f"Album of {len(gallery_images)} Photos (Max Resolution)"
+                        if len(gallery_images) > 1
+                        else "Original Uncompressed Pin"
+                    ),
+                })
 
         except Exception as e:
             logger.warning(f"Pinterest image extraction error: {e}")
@@ -1392,45 +1657,133 @@ def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
     }
 
 
-def _fetch_single_image_bytes(target_img_url: str, headers: dict, progress_callback: ProgressCallback = None) -> tuple[bytes, str, int, int]:
-    """Fetch image bytes cleanly and detect actual dimensions and extension via Pillow."""
-    req_headers = dict(headers)
-    if "cdninstagram" in target_img_url or "fbcdn.net" in target_img_url:
-        req_headers["Referer"] = "https://www.instagram.com/"
-    elif "pinimg.com" in target_img_url:
-        req_headers["Referer"] = "https://www.pinterest.com/"
-    elif "twimg.com" in target_img_url:
-        req_headers["Referer"] = "https://twitter.com/"
+def _build_image_fallback_candidates(target_img_url: str) -> list[str]:
+    """
+    Generate ordered CDN fallback URLs when a primary image URL returns 403/404.
+    Handles Pinterest original extension mismatches (.webp/.png/.jpeg vs .jpg -> S3 403),
+    YouTube maxresdefault 404s -> sddefault/hqdefault, and Twitter ?name=orig -> large/medium.
+    """
+    candidates = [target_img_url]
 
-    with httpx.Client(follow_redirects=True, timeout=25.0) as client:
-        with client.stream("GET", target_img_url, headers=req_headers) as r:
-            r.raise_for_status()
-            total = int(r.headers.get("content-length") or 0)
-            chunks = []
-            downloaded = 0
-            for chunk in r.iter_bytes(chunk_size=65536):
-                chunks.append(chunk)
-                downloaded += len(chunk)
-                if progress_callback and total > 0:
-                    _emit_progress(
-                        progress_callback,
-                        "Downloading high-res photo...",
-                        min(95.0, (downloaded / total) * 100.0),
-                        downloaded_mb=downloaded / (1024 * 1024),
-                        total_mb=total / (1024 * 1024),
-                    )
-            content = b"".join(chunks)
+    pin_m = re.match(
+        r"^(https?://i\.pinimg\.com)/(?:originals|\d+x\d*)/([0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{32})\.(\w+)(\?.*)?$",
+        target_img_url,
+        flags=re.I,
+    )
+    if pin_m:
+        host_prefix, stem, orig_ext, qs = pin_m.groups()
+        qs = qs or ""
+        for ext in ("webp", "png", "jpg", "jpeg", "gif"):
+            candidates.append(f"{host_prefix}/originals/{stem}.{ext}{qs}")
+        for tier in ("1200x", "736x", "564x"):
+            candidates.append(f"{host_prefix}/{tier}/{stem}.jpg{qs}")
+    elif "i.ytimg.com/vi/" in target_img_url and "maxresdefault" in target_img_url:
+        for alt in ("sddefault.jpg", "hqdefault.jpg", "mqdefault.jpg"):
+            candidates.append(target_img_url.replace("maxresdefault.jpg", alt))
+    elif "pbs.twimg.com/" in target_img_url and "?name=orig" in target_img_url:
+        candidates.append(target_img_url.replace("?name=orig", "?name=large"))
+        candidates.append(target_img_url.replace("?name=orig", "?name=medium"))
 
+    return list(dict.fromkeys(candidates))
+
+
+def _validate_and_inspect_image(content: bytes) -> Optional[tuple[str, int, int]]:
+    """Verify raw bytes decode as a real image (prevents saving HTML/XML CDN error responses as .jpg)."""
+    if not content or len(content) < 64:
+        return None
     try:
         pil_img = Image.open(io.BytesIO(content))
+        pil_img.load()
         fmt = (pil_img.format or "JPEG").lower()
         w, h = pil_img.size
         ext = "jpg" if fmt in ("jpeg", "jpg") else fmt
+        return ext, w, h
     except Exception:
-        ext = "jpg"
-        w, h = (0, 0)
+        # Handle SVG / AVIF when Pillow lacks an optional decoder plugin
+        head = content[:256].lstrip().lower()
+        if b"<svg" in head:
+            return "svg", 0, 0
+        if b"ftypavif" in content[:32]:
+            return "avif", 0, 0
+        return None
 
-    return content, ext, w, h
+
+def _fetch_single_image_bytes(target_img_url: str, headers: dict, progress_callback: ProgressCallback = None) -> tuple[bytes, str, int, int]:
+    """Fetch valid image bytes using Chrome TLS impersonation with automatic CDN fallback probing."""
+    candidates = _build_image_fallback_candidates(target_img_url)
+    last_err: str = "no valid image returned"
+
+    for candidate_url in candidates:
+        req_headers = dict(headers)
+        if "cdninstagram" in candidate_url or "fbcdn.net" in candidate_url:
+            req_headers["Referer"] = "https://www.instagram.com/"
+        elif "pinimg.com" in candidate_url:
+            req_headers["Referer"] = "https://www.pinterest.com/"
+        elif "twimg.com" in candidate_url:
+            req_headers["Referer"] = "https://twitter.com/"
+        else:
+            req_headers.pop("Referer", None)
+
+        content = b""
+        # Try curl_cffi first (Chrome TLS impersonation bypasses CDN 403 blocks)
+        try:
+            from curl_cffi import requests as c_req
+            resp = c_req.get(
+                candidate_url,
+                headers=req_headers,
+                impersonate="chrome",
+                timeout=20.0,
+                allow_redirects=True,
+            )
+            if resp.status_code == 200:
+                content = resp.content
+                if progress_callback and content:
+                    _emit_progress(
+                        progress_callback,
+                        "Downloading high-res photo...",
+                        92.0,
+                        downloaded_mb=len(content) / (1024 * 1024),
+                        total_mb=len(content) / (1024 * 1024),
+                    )
+            else:
+                last_err = f"HTTP {resp.status_code}"
+        except Exception as curl_err:
+            last_err = str(curl_err)
+
+        # Fallback to httpx if curl_cffi didn't yield bytes (or curl_cffi is unavailable)
+        if not content:
+            try:
+                with httpx.Client(follow_redirects=True, timeout=20.0) as client:
+                    with client.stream("GET", candidate_url, headers=req_headers) as r:
+                        if r.status_code != 200:
+                            last_err = f"HTTP {r.status_code}"
+                            continue
+                        total = int(r.headers.get("content-length") or 0)
+                        chunks = []
+                        downloaded = 0
+                        for chunk in r.iter_bytes(chunk_size=65536):
+                            chunks.append(chunk)
+                            downloaded += len(chunk)
+                            if progress_callback and total > 0:
+                                _emit_progress(
+                                    progress_callback,
+                                    "Downloading high-res photo...",
+                                    min(92.0, (downloaded / total) * 100.0),
+                                    downloaded_mb=downloaded / (1024 * 1024),
+                                    total_mb=total / (1024 * 1024),
+                                )
+                        content = b"".join(chunks)
+            except Exception as httpx_err:
+                last_err = str(httpx_err)
+                continue
+
+        parsed = _validate_and_inspect_image(content)
+        if parsed:
+            ext, w, h = parsed
+            return content, ext, w, h
+        last_err = "response was not a valid image"
+
+    raise ValueError(f"Could not download image from CDN ({last_err}). The link may be private or expired.")
 
 
 def _download_url_with_progress(
@@ -1475,9 +1828,10 @@ def download_image_file(
     quality: str = "orig",
     platform_id: str = "other",
     image_url: Optional[str] = None,
+    title: str = "",
     progress_callback: ProgressCallback = None,
 ) -> tuple[str, str, str]:
-    """Download a high-resolution image asset directly or from a gallery item."""
+    """Download a high-resolution image asset directly, from a gallery item, or from cached video cover art."""
     _emit_progress(progress_callback, "Preparing original image...", 5.0)
     headers = {
         "User-Agent": DEFAULT_BROWSER_UA,
@@ -1489,8 +1843,15 @@ def download_image_file(
         target_img_url = image_url
     elif quality and quality.startswith(("http://", "https://")):
         target_img_url = quality
-    elif not url.split("?")[0].lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")):
+    elif not url.split("?")[0].lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp")):
         img_info = extract_image_post_info(url, platform_id)
+        if not img_info.get("gallery_images") and not img_info.get("image_qualities"):
+            # Resolve thumbnails / cover art for video/audio platforms (YouTube, TikTok, Reels, TeraBox)
+            try:
+                img_info = extract_video_info(url)
+            except Exception:
+                img_info = {}
+
         found_in_gallery = False
         if img_info.get("gallery_images"):
             for g in img_info["gallery_images"]:
@@ -1503,10 +1864,15 @@ def download_image_file(
             chosen = img_info["image_qualities"][0]
             if quality != "orig":
                 for q in img_info["image_qualities"]:
-                    if q["format_id"] == quality or quality in q["resolution"].lower():
+                    if q.get("format_id") == quality or quality in (q.get("resolution") or "").lower():
                         chosen = q
                         break
             target_img_url = chosen.get("url") or target_img_url
+        elif not found_in_gallery and img_info.get("thumbnail"):
+            target_img_url = img_info["thumbnail"]
+
+        if not title and img_info.get("title"):
+            title = img_info["title"]
 
     content, ext, w, h = _fetch_single_image_bytes(target_img_url, headers, progress_callback=progress_callback)
 
@@ -1517,8 +1883,10 @@ def download_image_file(
 
     _emit_progress(progress_callback, "Complete!", 100.0, downloaded_mb=len(content) / (1024 * 1024))
     res_str = f"_{w}x{h}" if w and h else ""
-    filename = f"image_download{res_str}.{ext}"
-    content_type = f"image/{'jpeg' if ext == 'jpg' else ext}"
+    safe_prefix = re.sub(r'[\\/*?:"<>|]', "_", title or "").strip()[:40] or "image_download"
+    filename = f"{safe_prefix}{res_str}.{ext}"
+    mime_ext = "svg+xml" if ext == "svg" else "jpeg" if ext == "jpg" else ext
+    content_type = f"image/{mime_ext}"
 
     return out_file, filename, content_type
 
@@ -1757,8 +2125,12 @@ def extract_video_info(url: str) -> dict:
         _cache_set(_INFO_CACHE, url, result)
         return result
 
-    # 4. Pinterest single & multi-image carousels
+    # 4. Pinterest Pins (Video Pins, Story/Idea Pins, Carousels & Single HD Images)
     if platform["id"] == "pinterest" or "pin.it" in url or "pinterest." in url:
+        pin_result = _extract_pinterest_pin(url)
+        if pin_result:
+            _cache_set(_INFO_CACHE, url, pin_result)
+            return pin_result
         img_data = extract_image_post_info(url, platform["id"])
         if img_data.get("gallery_images"):
             result = {
@@ -1861,7 +2233,7 @@ def extract_video_info(url: str) -> dict:
         if pid == "tiktok":
             raise ValueError(
                 "TikTok is blocked by local network/ISP firewalls in your region. "
-                "TikTok extraction works automatically on cloud deployments (e.g. Fly.io) or when connected through a VPN."
+                "TikTok extraction works automatically on cloud deployments (e.g. Render) or when connected through a VPN."
             )
         elif pid == "reddit":
             raise ValueError(
@@ -2040,7 +2412,14 @@ def download_media_file(
 
     # Single image download
     if media_type == "image":
-        return download_image_file(url, quality, platform_id=platform["id"], image_url=image_url, progress_callback=progress_callback)
+        return download_image_file(
+            url,
+            quality,
+            platform_id=platform["id"],
+            image_url=image_url,
+            title=title,
+            progress_callback=progress_callback,
+        )
 
     # TeraBox native download route
     if platform["id"] == "terabox":

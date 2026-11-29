@@ -36,6 +36,9 @@ from downloader_service import (
 from telegram_bot import TEMP_SERVED_FILES, bot_service
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+# Prevent httpx/httpcore INFO logs from printing secret TELEGRAM_BOT_TOKEN URLs in console logs
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("MiniDownloader")
 
 # In-memory background download job registry for zero-timeout streaming & real-time progress
