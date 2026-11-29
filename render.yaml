@@ -1,13 +1,6 @@
 # ========================================================
 # All-in-One Downloader Mini App — Render.com Blueprint
 # https://docs.render.com/infrastructure-as-code
-#
-# Deploy:
-#   1. Push this repo to GitHub
-#   2. Go to https://dashboard.render.com → New → Blueprint
-#   3. Connect your GitHub repo (anknity/AllLoader)
-#   4. Render reads this file and creates the service
-#   5. Set env vars in the Render dashboard (see below)
 # ========================================================
 
 services:
@@ -23,11 +16,15 @@ services:
     autoDeploy: true   # auto-redeploy on every git push to main
     envVars:
       - key: TELEGRAM_BOT_TOKEN
-        sync: false    # ⚠️ Set manually in Render dashboard — never commit to repo
+        sync: false    # ⚠️ Required: set manually in Render dashboard
       - key: WEBAPP_URL
-        sync: false    # e.g. https://allloader.onrender.com
+        sync: false    # ⚠️ Required: e.g. https://allloader.onrender.com
       - key: TERABOX_COOKIE
-        sync: false    # optional — for private TeraBox files
+        sync: false    # Optional — for private TeraBox files
+      - key: YOUTUBE_COOKIES_B64
+        sync: false    # Optional — base64-encoded Netscape cookies.txt if Render IP is flagged by YouTube
+      - key: YTDLP_PROXY
+        sync: false    # Optional — residential/HTTP proxy URL if needed
       - key: REQUIRED_CHANNEL
         value: "@toolboxkit"
       - key: REQUIRED_CHANNEL_URL
