@@ -1,0 +1,22 @@
+name: Render Deploy
+
+on:
+  push:
+    branches:
+      - main
+
+# Render auto-deploys from GitHub on push (autoDeploy: true in render.yaml).
+# This workflow is a manual trigger fallback using Render's Deploy Hook.
+# Set RENDER_DEPLOY_HOOK_URL as a GitHub Actions secret.
+# Get your hook URL from: Render Dashboard → allloader → Settings → Deploy Hook
+
+jobs:
+  deploy:
+    name: Trigger Render Deploy
+    runs-on: ubuntu-latest
+    if: ${{ vars.USE_RENDER_DEPLOY_HOOK == 'true' }}
+    steps:
+      - name: Trigger Render Deploy Hook
+        run: |
+          curl -s "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+          echo "✅ Render deploy triggered"

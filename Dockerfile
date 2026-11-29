@@ -1,6 +1,6 @@
 # ========================================================
 # All-in-One Downloader Mini App — Unified Dockerfile
-# Fly.io / Container Deployment
+# Render.com / Container Deployment
 # ========================================================
 
 # Stage 1: Build React 19 Frontend
@@ -20,15 +20,23 @@ WORKDIR /app
 # Install system dependencies:
 # - ffmpeg: Required by yt-dlp for video merging (4K/1080p video + audio) & audio conversion (MP3/WAV)
 # - curl & ca-certificates: Required for secure HTTPS extraction & health checks
+# - gcc, g++, libssl-dev, libcurl4-openssl-dev: Required for building curl-cffi from source
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     curl \
     ca-certificates \
+    gcc \
+    g++ \
+    libssl-dev \
+    libcurl4-openssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Install python dependencies
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Remove build toolchain to shrink image
+RUN apt-get purge -y gcc g++ && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 
 # Copy backend application code
 COPY backend/ ./
@@ -40,11 +48,11 @@ COPY --from=frontend-builder /build/dist ./static
 RUN mkdir -p /tmp/viralscope_downloads
 
 # Environment configuration
-ENV PYTHONUNBUFFERED=1 \
-    PORT=8080
+# Render injects PORT dynamically (default 10000); do NOT hardcode the port
+ENV PYTHONUNBUFFERED=1
 
-EXPOSE 8080
+# Render uses dynamic PORT — expose is informational only
+EXPOSE 10000
 
-# Launch unified server (Fly.io binds to 0.0.0.0:8080)
-CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
-
+# Launch unified server — $PORT is injected by Render at runtime
+CMD ["sh", "-c", "python -m uvicorn main:app --host 0.0.0.0 --port ${PORT:-10000}"]

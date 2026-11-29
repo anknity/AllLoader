@@ -4,7 +4,7 @@ All-in-One Media Downloader — Unified Mini App Server
 Hosts:
 1. FastAPI High-Speed Media Extraction, Job Progress & Download APIs (/api/downloader/...)
 2. Telegram Bot Webhook & Mini App Handler (/api/telegram/webhook)
-3. Compiled React 19 Frontend SPA (Single Container / Fly.io Ready)
+3. Compiled React 19 Frontend SPA (Single Container / Render.com Ready)
 """
 
 import asyncio
@@ -500,6 +500,6 @@ else:
 
 if __name__ == "__main__":
     import uvicorn
-    port = int(os.getenv("PORT", 8080 if os.getenv("FLY_APP_NAME") else 8001))
+    port = int(os.getenv("PORT", "8001"))
     logger.info(f"🚀 Starting All-in-One Downloader Mini App on http://0.0.0.0:{port}")
     uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)

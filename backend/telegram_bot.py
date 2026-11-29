@@ -98,7 +98,7 @@ class TelegramBotService:
 
     def get_webapp_url(self, target_url: str = "") -> str:
         """Returns the WebApp URL or fallback with optional query param."""
-        base = self.webapp_url or "https://allloader.fly.dev"
+        base = self.webapp_url or "https://allloader.onrender.com"
         if target_url:
             import urllib.parse
             return f"{base}?url={urllib.parse.quote(target_url)}"
