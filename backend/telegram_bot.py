@@ -11,6 +11,7 @@ Features:
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -67,7 +68,7 @@ PLATFORM_DIRECTORY = """
 class TelegramBotService:
     def __init__(self):
         self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-        self.webapp_url = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+        self.webapp_url = (os.getenv("WEBAPP_URL") or os.getenv("RENDER_EXTERNAL_URL", "")).strip().rstrip("/")
         self.bot_username = "loadrip_bot"
         self.bot_first_name = "AllinOneloader"
         self.required_channel = os.getenv("REQUIRED_CHANNEL", "@toolboxkit").strip()
@@ -75,10 +76,29 @@ class TelegramBotService:
         self._polling_task: Optional[asyncio.Task] = None
         self._is_polling = False
         self._last_admin_warn_ts = 0.0
+        self._build_version: Optional[str] = None
 
     @property
     def is_configured(self) -> bool:
         return bool(self.token)
+
+    def _get_build_version(self) -> str:
+        """Compute short cache-busting hash from the deployed frontend index.html."""
+        if self._build_version:
+            return self._build_version
+        base_dir = os.path.dirname(__file__)
+        for candidate in (
+            os.path.join(base_dir, "static", "index.html"),
+            os.path.join(base_dir, "..", "frontend", "dist", "index.html"),
+        ):
+            if os.path.isfile(candidate):
+                try:
+                    with open(candidate, "rb") as f:
+                        self._build_version = hashlib.sha256(f.read()).hexdigest()[:10]
+                        return self._build_version
+                except OSError:
+                    pass
+        return "v1"
 
     async def _api_call(self, method: str, data: Optional[dict[str, Any]] = None) -> Optional[dict]:
         if not self.token:
@@ -98,12 +118,14 @@ class TelegramBotService:
             return None
 
     def get_webapp_url(self, target_url: str = "") -> str:
-        """Returns the WebApp URL or fallback with optional query param."""
+        """Returns the versioned WebApp URL so Telegram WebView busts stale UI caches on deploy."""
         base = self.webapp_url or "https://allloader.onrender.com"
+        sep = "&" if "?" in base else "?"
+        versioned = f"{base}{sep}v={self._get_build_version()}"
         if target_url:
             import urllib.parse
-            return f"{base}?url={urllib.parse.quote(target_url)}"
-        return base
+            return f"{versioned}&url={urllib.parse.quote(target_url)}"
+        return versioned
 
     async def configure_bot_profile_and_commands(self):
         """Sets bot commands, profile description, and chat menu button."""
@@ -136,13 +158,14 @@ class TelegramBotService:
         short_desc = "Universal 4K Video, 320kbps MP3 & Photo Downloader for 1000+ platforms."
         await self._api_call("setMyShortDescription", {"short_description": short_desc})
 
-        # 4. Set Chat Menu Button
-        if self.webapp_url:
+        # 4. Sync Chat Menu Button with cache-busted HTTPS Mini App URL
+        menu_url = self.get_webapp_url()
+        if menu_url.startswith("https://"):
             await self._api_call("setChatMenuButton", {
                 "menu_button": {
                     "type": "web_app",
                     "text": "⚡ Downloader",
-                    "web_app": {"url": self.get_webapp_url()}
+                    "web_app": {"url": menu_url}
                 }
             })
 

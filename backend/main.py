@@ -48,7 +48,7 @@ JOB_TTL_SECONDS = 1200
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    webapp_url = os.getenv("WEBAPP_URL", "")
+    webapp_url = (os.getenv("WEBAPP_URL") or os.getenv("RENDER_EXTERNAL_URL", "")).strip()
     if bot_service.is_configured:
         logger.info("Initializing Telegram Bot integration...")
         await bot_service.init_bot(base_url=webapp_url)
@@ -478,16 +478,28 @@ if dist_path:
     if os.path.isdir(banners_dir):
         app.mount("/banners", StaticFiles(directory=banners_dir), name="banners")
 
+    def _index_response() -> FileResponse:
+        return FileResponse(
+            os.path.join(dist_path, "index.html"),
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
+        )
+
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
         if full_path.startswith("api/") or full_path == "health":
             raise HTTPException(status_code=404, detail="Not Found")
 
-        target_file = os.path.join(dist_path, full_path)
-        if os.path.isfile(target_file):
-            return FileResponse(target_file)
+        clean_rel = full_path.lstrip("/")
+        if clean_rel and clean_rel != "index.html":
+            target_file = os.path.abspath(os.path.join(dist_path, clean_rel))
+            if target_file.startswith(dist_path + os.sep) and os.path.isfile(target_file):
+                return FileResponse(target_file)
 
-        return FileResponse(os.path.join(dist_path, "index.html"))
+        return _index_response()
 else:
     logger.warning("⚠️ No frontend 'dist' folder found. Serving API-only mode.")
 
