@@ -2,9 +2,10 @@ import React from 'react'
 
 interface CategoryCardsProps {
   onSelect: (type: 'video' | 'audio' | 'image' | 'cloud', promptText: string) => void
+  dark?: boolean
 }
 
-export const CategoryCards: React.FC<CategoryCardsProps> = ({ onSelect }) => {
+export const CategoryCards: React.FC<CategoryCardsProps> = ({ onSelect, dark = false }) => {
   const categories = [
     {
       id: 'video',
@@ -78,7 +79,11 @@ export const CategoryCards: React.FC<CategoryCardsProps> = ({ onSelect }) => {
           <button
             key={cat.id}
             onClick={() => onSelect(cat.type, cat.prompt)}
-            className="group relative bg-white border border-black/[0.06] hover:border-black/20 rounded-[22px] p-3.5 sm:p-4 text-left transition-all hover:shadow-md active:scale-96 shadow-2xs flex flex-col justify-between overflow-hidden"
+            className={`group relative border rounded-[22px] p-3.5 sm:p-4 text-left transition-all hover:shadow-md active:scale-96 shadow-2xs flex flex-col justify-between overflow-hidden ${
+              dark
+                ? 'bg-[#15192B] border-white/10 hover:border-white/25'
+                : 'bg-white border-black/[0.06] hover:border-black/20'
+            }`}
           >
             {/* Top Row: Floating Icon & Info Badge */}
             <div className="flex items-center justify-between">
@@ -87,14 +92,20 @@ export const CategoryCards: React.FC<CategoryCardsProps> = ({ onSelect }) => {
               >
                 {cat.icon}
               </div>
-              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F4F4F7] text-neutral-600 border border-black/[0.04]">
+              <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                dark
+                  ? 'bg-white/[0.06] text-neutral-300 border-white/10'
+                  : 'bg-[#F4F4F7] text-neutral-600 border-black/[0.04]'
+              }`}>
                 {cat.badge}
               </span>
             </div>
 
             {/* Bottom Row: Title and Subtitle */}
             <div className="mt-3.5 space-y-0.5">
-              <h4 className="font-display font-extrabold text-sm text-[#0F0F12] group-hover:text-[#FF4D26] transition-colors flex items-center justify-between">
+              <h4 className={`font-display font-extrabold text-sm group-hover:text-[#FF4D26] transition-colors flex items-center justify-between ${
+                dark ? 'text-white' : 'text-[#0F0F12]'
+              }`}>
                 <span>{cat.title}</span>
                 <span className="opacity-0 group-hover:opacity-100 transition-opacity text-xs text-[#FF4D26]">
                   →

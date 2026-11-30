@@ -10,7 +10,7 @@ const STATUS_STEPS = [
 
 const PLATFORM_EMOJIS = ['▶️', '📸', '🎵', '📌', '𝕏', '☁️', '🤖']
 
-export const FetchingLoader: React.FC = () => {
+export const FetchingLoader: React.FC<{ dark?: boolean }> = ({ dark = false }) => {
   const [stepIdx, setStepIdx] = useState(0)
   const [emojiIdx, setEmojiIdx] = useState(0)
 
@@ -34,7 +34,9 @@ export const FetchingLoader: React.FC = () => {
       initial={{ opacity: 0, y: 15 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 15 }}
-      className="bg-white rounded-[26px] border border-black/[0.06] p-6 shadow-xs space-y-5 overflow-hidden relative"
+      className={`rounded-[26px] border p-6 shadow-xs space-y-5 overflow-hidden relative ${
+        dark ? 'bg-[#15192B] border-white/10' : 'bg-white border-black/[0.06]'
+      }`}
     >
       {/* Background Ambient Glow */}
       <div className="absolute -top-10 -right-10 w-36 h-36 bg-[#FF4D26]/10 rounded-full blur-3xl pointer-events-none animate-pulse" />
@@ -67,7 +69,9 @@ export const FetchingLoader: React.FC = () => {
 
         {/* Dynamic Status Text */}
         <div className="text-center space-y-1">
-          <h4 className="font-display font-extrabold text-sm text-[#0F0F12] flex items-center justify-center gap-1.5">
+          <h4 className={`font-display font-extrabold text-sm flex items-center justify-center gap-1.5 ${
+            dark ? 'text-white' : 'text-[#0F0F12]'
+          }`}>
             <span>Extracting Media</span>
             <span className="flex gap-0.5">
               <motion.span animate={{ opacity: [0, 1, 0] }} transition={{ repeat: Infinity, duration: 1.2, delay: 0 }}>.</motion.span>
@@ -82,11 +86,13 @@ export const FetchingLoader: React.FC = () => {
       </div>
 
       {/* Shimmering Skeleton Preview Box */}
-      <div className="p-3 bg-[#FAFAFC] border border-black/[0.04] rounded-2xl flex gap-3.5 items-center animate-pulse">
-        <div className="w-20 h-16 rounded-xl bg-neutral-200/80 flex-shrink-0" />
+      <div className={`p-3 border rounded-2xl flex gap-3.5 items-center animate-pulse ${
+        dark ? 'bg-[#0F1221] border-white/[0.06]' : 'bg-[#FAFAFC] border-black/[0.04]'
+      }`}>
+        <div className={`w-20 h-16 rounded-xl flex-shrink-0 ${dark ? 'bg-white/10' : 'bg-neutral-200/80'}`} />
         <div className="flex-1 space-y-2">
-          <div className="h-3.5 bg-neutral-200/80 rounded-md w-3/4" />
-          <div className="h-2.5 bg-neutral-200/60 rounded-md w-1/2" />
+          <div className={`h-3.5 rounded-md w-3/4 ${dark ? 'bg-white/10' : 'bg-neutral-200/80'}`} />
+          <div className={`h-2.5 rounded-md w-1/2 ${dark ? 'bg-white/[0.06]' : 'bg-neutral-200/60'}`} />
         </div>
       </div>
     </motion.div>

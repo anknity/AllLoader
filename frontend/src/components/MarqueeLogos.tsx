@@ -151,17 +151,18 @@ export const PLATFORMS_DATA: PlatformItem[] = [
 
 interface MarqueeLogosProps {
   onSelect: (name: string, promptText: string) => void
+  dark?: boolean
 }
 
-export const MarqueeLogos: React.FC<MarqueeLogosProps> = ({ onSelect }) => {
+export const MarqueeLogos: React.FC<MarqueeLogosProps> = ({ onSelect, dark = false }) => {
   // Duplicate array once for seamless infinite loop
   const duplicated = [...PLATFORMS_DATA, ...PLATFORMS_DATA]
 
   return (
     <div className="relative w-full overflow-hidden py-1.5 select-none">
       {/* Left / Right Soft Edge Fades */}
-      <div className="absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r from-[#F4F4F7] to-transparent z-10 pointer-events-none" />
-      <div className="absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-[#F4F4F7] to-transparent z-10 pointer-events-none" />
+      <div className={`absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r to-transparent z-10 pointer-events-none ${dark ? 'from-[#0B0D17]' : 'from-[#F4F4F7]'}`} />
+      <div className={`absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l to-transparent z-10 pointer-events-none ${dark ? 'from-[#0B0D17]' : 'from-[#F4F4F7]'}`} />
 
       {/* Marquee Track */}
       <div className="animate-marquee-smooth flex items-center gap-2">
@@ -169,12 +170,18 @@ export const MarqueeLogos: React.FC<MarqueeLogosProps> = ({ onSelect }) => {
           <button
             key={`${p.id}-${idx}`}
             onClick={() => onSelect(p.name, p.prompt)}
-            className="flex items-center gap-2 px-3 py-1.5 bg-white border border-black/[0.07] hover:border-[#FF4D26] rounded-full shadow-2xs hover:shadow-xs transition-all active:scale-95 flex-shrink-0 group cursor-pointer"
+            className={`flex items-center gap-2 px-3 py-1.5 border hover:border-[#FF4D26] rounded-full shadow-2xs hover:shadow-xs transition-all active:scale-95 flex-shrink-0 group cursor-pointer ${
+              dark
+                ? 'bg-[#15192B] border-white/10 text-white'
+                : 'bg-white border-black/[0.07]'
+            }`}
           >
             <div className="flex-shrink-0 flex items-center justify-center transition-transform group-hover:scale-110">
               {p.icon}
             </div>
-            <span className="text-[11px] font-display font-bold text-[#0F0F12] group-hover:text-[#FF4D26] transition-colors whitespace-nowrap">
+            <span className={`text-[11px] font-display font-bold group-hover:text-[#FF4D26] transition-colors whitespace-nowrap ${
+              dark ? 'text-white' : 'text-[#0F0F12]'
+            }`}>
               {p.name}
             </span>
           </button>
