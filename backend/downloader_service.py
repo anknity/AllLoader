@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 from typing import Callable, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 import zipfile
 
 import httpx
@@ -234,6 +234,14 @@ def extract_terabox_info(url: str) -> dict:
             res = client.get(url, headers=headers)
             html = res.text
             final_url = str(res.url)
+            if res.status_code >= 400 or ("__INITIAL_STATE__" not in html and "/s/" not in final_url):
+                rc = _curl_cffi_get(url, headers=headers, timeout=15.0)
+                if getattr(rc, "status_code", 0) == 200 and getattr(rc, "text", ""):
+                    html = rc.text
+                    final_url = str(getattr(rc, "url", "") or final_url)
+
+            parsed_final = urlparse(final_url)
+            tb_origin = f"{parsed_final.scheme}://{parsed_final.netloc}" if parsed_final.netloc else "https://www.terabox.app"
 
             title = "TeraBox Shared File"
             size = 0
@@ -288,30 +296,34 @@ def extract_terabox_info(url: str) -> dict:
                     surl = final_url.split("/s/")[-1].split("?")[0].strip("/")
 
                 if surl:
-                    api_url = f"https://www.terabox.app/share/list?app_id=250528&shorturl={surl}&root=1"
-                    try:
-                        resp = client.get(api_url, headers={"Referer": final_url, "User-Agent": headers["User-Agent"]})
-                        if resp.status_code == 200:
-                            api_data = resp.json()
-                            files = api_data.get("list", [])
-                            if files:
-                                f = files[0]
-                                title = f.get("server_filename") or title
-                                size = int(f.get("size") or size)
-                                duration = int(f.get("duration") or duration)
-                                width = int(f.get("width") or width)
-                                height = int(f.get("height") or height)
-                                fs_id = str(f.get("fs_id") or fs_id)
-                                thumbs = f.get("thumbs", {})
-                                thumbnail = (
-                                    thumbnail
-                                    or thumbs.get("url3")
-                                    or thumbs.get("url2")
-                                    or thumbs.get("url1")
-                                    or ""
-                                )
-                    except Exception as e:
-                        logger.warning(f"Error querying TeraBox share/list: {e}")
+                    for origin_base in list(dict.fromkeys([tb_origin, "https://www.terabox.app", "https://www.1024terabox.com"])):
+                        api_url = f"{origin_base}/share/list?app_id=250528&shorturl={surl}&root=1"
+                        try:
+                            resp = client.get(api_url, headers={"Referer": final_url, "User-Agent": headers["User-Agent"]})
+                            if resp.status_code != 200:
+                                resp = _curl_cffi_get(api_url, headers={"Referer": final_url, "User-Agent": headers["User-Agent"]}, timeout=12.0)
+                            if getattr(resp, "status_code", 0) == 200:
+                                api_data = resp.json()
+                                files = api_data.get("list", [])
+                                if files:
+                                    f = files[0]
+                                    title = f.get("server_filename") or title
+                                    size = int(f.get("size") or size)
+                                    duration = int(f.get("duration") or duration)
+                                    width = int(f.get("width") or width)
+                                    height = int(f.get("height") or height)
+                                    fs_id = str(f.get("fs_id") or fs_id)
+                                    thumbs = f.get("thumbs", {})
+                                    thumbnail = (
+                                        thumbnail
+                                        or thumbs.get("url3")
+                                        or thumbs.get("url2")
+                                        or thumbs.get("url1")
+                                        or ""
+                                    )
+                                    break
+                        except Exception as e:
+                            logger.warning(f"Error querying TeraBox share/list on {origin_base}: {e}")
 
     except Exception as e:
         logger.error(f"TeraBox metadata extraction failed: {e}")
@@ -403,6 +415,14 @@ def download_terabox_file(
             res = client.get(url, headers=headers)
             html = res.text
             final_url = str(res.url)
+            if res.status_code >= 400 or ("__INITIAL_STATE__" not in html and "/s/" not in final_url):
+                rc = _curl_cffi_get(url, headers=headers, timeout=15.0)
+                if getattr(rc, "status_code", 0) == 200 and getattr(rc, "text", ""):
+                    html = rc.text
+                    final_url = str(getattr(rc, "url", "") or final_url)
+
+            parsed_final = urlparse(final_url)
+            tb_origin = f"{parsed_final.scheme}://{parsed_final.netloc}" if parsed_final.netloc else "https://www.terabox.app"
             headers["Referer"] = final_url
 
             surl = ""
@@ -411,21 +431,44 @@ def download_terabox_file(
             elif "/s/" in final_url:
                 surl = final_url.split("/s/")[-1].split("?")[0].strip("/")
 
+            shareid = None
+            uk = None
+            sign = None
+            timestamp = None
             match = re.search(r"window\.__INITIAL_STATE__\s*=\s*(\{.*?\});", html)
-            if not match:
-                raise ValueError("Could not parse TeraBox webpage state.")
+            if match:
+                try:
+                    state = json.loads(match.group(1))
+                    share_info = state.get("pinia", {}).get("share", {}).get("shareInfo", {})
+                    shareid = share_info.get("shareid")
+                    uk = share_info.get("uk")
+                    sign = share_info.get("sign")
+                    timestamp = share_info.get("timestamp")
+                except Exception:
+                    pass
 
-            state = json.loads(match.group(1))
-            share_info = state.get("pinia", {}).get("share", {}).get("shareInfo", {})
-            shareid = share_info.get("shareid")
-            uk = share_info.get("uk")
-            sign = share_info.get("sign")
-            timestamp = share_info.get("timestamp")
+            if not surl and not match:
+                raise ValueError("Could not parse TeraBox share link state.")
 
-            api_url = f"https://www.terabox.app/share/list?app_id=250528&shorturl={surl}&root=1"
-            list_resp = client.get(api_url, headers=headers)
-            list_data = list_resp.json()
-            files = list_data.get("list", [])
+            files = []
+            active_origin = tb_origin
+            for origin_base in list(dict.fromkeys([tb_origin, "https://www.terabox.app", "https://www.1024terabox.com"])):
+                api_url = f"{origin_base}/share/list?app_id=250528&shorturl={surl}&root=1"
+                try:
+                    list_resp = client.get(api_url, headers=headers)
+                    if list_resp.status_code != 200:
+                        list_resp = _curl_cffi_get(api_url, headers=headers, timeout=12.0)
+                    if getattr(list_resp, "status_code", 0) == 200:
+                        list_data = list_resp.json()
+                        files = list_data.get("list") or []
+                        if files:
+                            shareid = shareid or list_data.get("share_id") or list_data.get("shareid")
+                            uk = uk or list_data.get("uk")
+                            active_origin = origin_base
+                            break
+                except Exception:
+                    pass
+
             if not files:
                 raise ValueError("No files found in this TeraBox share link.")
 
@@ -452,13 +495,13 @@ def download_terabox_file(
                 ffmpeg_headers = f"User-Agent: {headers['User-Agent']}\r\n"
                 if cookie_str:
                     ffmpeg_headers += f"Cookie: {cookie_str}\r\n"
-                ffmpeg_headers += "Referer: https://www.terabox.com/\r\n"
+                ffmpeg_headers += f"Referer: {active_origin}/\r\n"
 
                 for rtype in res_types:
                     stream_url = (
-                        f"https://www.terabox.app/share/streaming"
+                        f"{active_origin}/share/streaming"
                         f"?app_id=250528&web=1&channel=dubox&clienttype=0"
-                        f"&shorturl={surl}&shareid={shareid}&uk={uk}&sign={sign}&timestamp={timestamp}"
+                        f"&shorturl={surl}&shareid={shareid}&uk={uk}&sign={sign or ''}&timestamp={timestamp or ''}"
                         f"&fid={fs_id}&type={rtype}"
                     )
 
@@ -497,7 +540,7 @@ def download_terabox_file(
 
             # 2. Fallback to Direct dlink if available
             if not dlink and fs_id and shareid:
-                dl_url = f"https://www.terabox.app/share/download?app_id=250528&shorturl={surl}&sign={sign}&timestamp={timestamp}&shareid={shareid}&uk={uk}&primaryid={shareid}&fid_list=%5B{fs_id}%5D"
+                dl_url = f"{active_origin}/share/download?app_id=250528&shorturl={surl}&sign={sign or ''}&timestamp={timestamp or ''}&shareid={shareid}&uk={uk}&primaryid={shareid}&fid_list=%5B{fs_id}%5D"
                 dl_res = client.get(dl_url, headers=headers)
                 dl_json = dl_res.json()
                 dlink = dl_json.get("dlink")
@@ -530,8 +573,25 @@ def download_terabox_file(
 
 # ── URL Normalization & Platform Fallbacks ────────────────────
 
+def _unwrap_redirect_target(candidate_url: str) -> str:
+    """Recover encoded ?next= / ?u= / ?url= destination when mobile share links bounce via a login page."""
+    try:
+        parsed = urlparse(candidate_url)
+        qs = parse_qs(parsed.query)
+        for key in ("next", "u", "url", "redirect", "target"):
+            if key in qs and qs[key]:
+                inner = unquote(qs[key][0]).strip()
+                if inner.startswith(("http://", "https://")):
+                    return inner
+                if inner.startswith("/") and parsed.scheme and parsed.netloc:
+                    return f"{parsed.scheme}://{parsed.netloc}{inner}"
+    except Exception:
+        pass
+    return candidate_url
+
+
 def _resolve_redirect_url(url: str, strip_query: bool = False) -> str:
-    """Resolve shortener / mobile share URLs with caching using Chrome TLS or HEAD fallback."""
+    """Resolve shortener / mobile share URLs with caching using Chrome TLS, login ?next= unwrapping, and canonical HTML fallback."""
     cached_red = _cache_get(_REDIRECT_CACHE, url)
     if cached_red and cached_red.get("url"):
         return cached_red["url"]
@@ -540,17 +600,26 @@ def _resolve_redirect_url(url: str, strip_query: bool = False) -> str:
     try:
         with httpx.Client(follow_redirects=True, timeout=8.0) as client:
             head_res = client.head(url, headers={"User-Agent": DEFAULT_BROWSER_UA})
-            if str(head_res.url) and str(head_res.url) != url:
-                resolved = str(head_res.url)
+            cand = _unwrap_redirect_target(str(head_res.url or ""))
+            if cand and cand != url and "/login" not in cand.lower():
+                resolved = cand
     except Exception:
         pass
 
-    if not resolved:
+    if not resolved or resolved.rstrip("/").endswith("pinterest.com"):
         try:
             res = _curl_cffi_get(url, timeout=8.0)
-            cand = str(getattr(res, "url", "") or "")
-            if cand and cand != url:
+            cand = _unwrap_redirect_target(str(getattr(res, "url", "") or ""))
+            if cand and cand != url and "/login" not in cand.lower():
                 resolved = cand
+            html = getattr(res, "text", "") or ""
+            if html and (not resolved or "pin.it" in resolved or "share" in resolved or resolved.rstrip("/").endswith("pinterest.com")):
+                can_m = (
+                    re.search(r'<link[^>]+rel="canonical"[^>]+href="(https://[^"]+)"', html, flags=re.I)
+                    or re.search(r'<meta[^>]+property="og:url"[^>]+content="(https://[^"]+)"', html, flags=re.I)
+                )
+                if can_m and can_m.group(1) != url:
+                    resolved = _unwrap_redirect_target(can_m.group(1))
         except Exception:
             pass
 
@@ -587,22 +656,22 @@ def normalize_media_url(url: str) -> str:
         elif "reddit.com" in host and "/s/" in parsed.path:
             clean = _resolve_redirect_url(clean, strip_query=True)
 
-        # Normalize threads.com -> threads.net
-        elif host in ("threads.com", "www.threads.com"):
-            clean = f"https://www.threads.net{parsed.path}"
+        # Normalize legacy threads.net -> canonical threads.com
+        elif host in ("threads.net", "www.threads.net"):
+            clean = f"https://www.threads.com{parsed.path}"
             if parsed.query:
                 clean += f"?{parsed.query}"
 
         # Resolve Pinterest short links (pin.it) -> canonical pinterest.com/pin/<id>/
         elif host in ("pin.it", "www.pin.it"):
             resolved = _resolve_redirect_url(clean, strip_query=True)
-            if "pinterest." in resolved:
+            if "pinterest." in resolved and "/pin/" in resolved:
                 clean = resolved
 
         # Resolve Instagram share links (/share/<token>) or instagr.am -> canonical /p/ or /reel/
         elif ("instagram.com" in host or host == "instagr.am") and ("/share/" in parsed.path or host == "instagr.am"):
             resolved = _resolve_redirect_url(clean, strip_query=True)
-            if "/p/" in resolved or "/reel/" in resolved or "/tv/" in resolved:
+            if "/p/" in resolved or "/reel/" in resolved or "/reels/" in resolved or "/tv/" in resolved:
                 clean = resolved
 
         # Resolve mobile shorteners across TikTok, X, Facebook, SoundCloud, Dailymotion, Bilibili, Snapchat
@@ -662,13 +731,27 @@ def _extract_instagram_embed(url: str) -> Optional[dict]:
         return None
     shortcode = m.group(1)
 
-    try:
-        r = _curl_cffi_get(f"https://www.instagram.com/p/{shortcode}/embed/captioned/", timeout=12.0)
-        if getattr(r, "status_code", 0) != 200 or not getattr(r, "text", ""):
-            return None
-        html = r.text
-    except Exception as e:
-        logger.debug(f"IG embed fetch failed for {shortcode}: {e}")
+    html = ""
+    is_reel = "/reel/" in url.lower() or "/reels/" in url.lower()
+    embed_paths = (
+        [f"https://www.instagram.com/reel/{shortcode}/embed/captioned/", f"https://www.instagram.com/p/{shortcode}/embed/captioned/"]
+        if is_reel
+        else [f"https://www.instagram.com/p/{shortcode}/embed/captioned/"]
+    )
+    for embed_url in embed_paths:
+        try:
+            r = _curl_cffi_get(embed_url, timeout=12.0)
+            if getattr(r, "status_code", 0) == 200 and getattr(r, "text", ""):
+                cand_html = r.text
+                if any(tok in cand_html for tok in ("video_url", "playable_url", "display_url", "EmbeddedMediaImage")):
+                    html = cand_html
+                    break
+                if not html:
+                    html = cand_html
+        except Exception as e:
+            logger.debug(f"IG embed fetch failed for {embed_url}: {e}")
+
+    if not html:
         return None
 
     def _unescape_ig_url(raw: str) -> str:
@@ -677,12 +760,16 @@ def _extract_instagram_embed(url: str) -> Optional[dict]:
             .replace("\\/", "/")
             .replace("\\\\u0026", "&")
             .replace("\\u0026", "&")
+            .replace("&amp;", "&")
             .rstrip("\\")
         )
 
     title = f"Instagram {shortcode}"
     channel = "Instagram Creator"
-    user_m = re.search(r'\\"username\\":\\"([^"\\]+)\\"', html)
+    user_m = (
+        re.search(r'\\"username\\":\\"([^"\\]+)\\"', html)
+        or re.search(r'"username":"([^"]+)"', html)
+    )
     if user_m:
         channel = user_m.group(1)
         title = f"Post by {channel}"
@@ -696,8 +783,18 @@ def _extract_instagram_embed(url: str) -> Optional[dict]:
     video_qualities: list[dict] = []
     first_video_url = ""
 
-    v_hits = re.findall(r'\\"video_url\\":\\"(https:.*?)\\"', html)
-    d_hits = re.findall(r'\\"display_url\\":\\"(https:.*?)\\"', html)
+    v_hits = (
+        re.findall(r'\\"video_url\\":\\"(https:.*?)\\"', html)
+        + re.findall(r'"video_url":"(https:[^"]+)"', html)
+        + re.findall(r'\\"playable_url\\":\\"(https:.*?)\\"', html)
+        + re.findall(r'"playable_url":"(https:[^"]+)"', html)
+        + re.findall(r'<video[^>]+src="(https://[^"]+)"', html)
+    )
+    d_hits = (
+        re.findall(r'\\"display_url\\":\\"(https:.*?)\\"', html)
+        + re.findall(r'"display_url":"(https:[^"]+)"', html)
+        + re.findall(r'class="EmbeddedMediaImage"[^>]+src="(https://[^"]+)"', html)
+    )
 
     if v_hits:
         first_video_url = _unescape_ig_url(v_hits[0])
@@ -764,6 +861,8 @@ def _extract_instagram_embed(url: str) -> Optional[dict]:
         "video_qualities": video_qualities,
         "audio_qualities": [
             {"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps (High Quality MP3)"},
+            {"format": "mp3", "bitrate": "192kbps", "quality_label": "192 kbps (Standard MP3)"},
+            {"format": "wav", "bitrate": "lossless", "quality_label": "Lossless WAV (Studio Audio)"},
         ] if video_qualities else [],
         "image_qualities": image_qualities,
     }
@@ -925,8 +1024,8 @@ def _extract_instagram_unified(url: str) -> Optional[dict]:
 
 def _fetch_fxtwitter_tweet(url: str) -> Optional[dict]:
     """
-    Resolve X / Twitter video variants, GIFs, and multi-photo tweets via api.fxtwitter.com.
-    Used both for photo gallery detection and when GraphQL hits rate limits.
+    Resolve X / Twitter video variants, GIFs, quoted media, and multi-photo tweets via api.fxtwitter.com
+    with public syndication fallback when GraphQL hits rate limits.
     """
     match = re.search(r"(?:twitter\.com|x\.com)/([^/]+)/status/(\d+)", url)
     if not match:
@@ -937,22 +1036,52 @@ def _fetch_fxtwitter_tweet(url: str) -> Optional[dict]:
     else:
         user, tweet_id = match.group(1), match.group(2)
 
+    tweet = None
     api_url = f"https://api.fxtwitter.com/{user}/status/{tweet_id}"
     try:
-        r = _curl_cffi_get(api_url, timeout=10.0)
-        if r.status_code != 200:
-            return None
-        data = r.json()
-        tweet = data.get("tweet")
-        if not tweet:
-            return None
+        r = _curl_cffi_get(api_url, timeout=8.0)
+        if getattr(r, "status_code", 0) == 200:
+            tweet = r.json().get("tweet")
     except Exception as e:
         logger.debug(f"FxTwitter lookup failed for {url}: {e}")
+
+    # Secondary public syndication fallback when fxtwitter returns 404/timeout
+    if not tweet:
+        try:
+            rs = _curl_cffi_get(f"https://cdn.syndication.twimg.com/tweet-result?id={tweet_id}&token=4", timeout=8.0)
+            if getattr(rs, "status_code", 0) == 200:
+                sd = rs.json()
+                photos = [{"url": p.get("url"), "width": p.get("width"), "height": p.get("height")} for p in (sd.get("photos") or []) if p.get("url")]
+                videos = []
+                if sd.get("video"):
+                    sv = sd["video"]
+                    videos.append({
+                        "duration": (sv.get("durationMs") or 0) / 1000.0,
+                        "thumbnail_url": sv.get("poster") or "",
+                        "variants": [{"content_type": "video/mp4", "url": v.get("src"), "bitrate": 0} for v in (sv.get("variants") or []) if (v.get("type") == "video/mp4" or ".mp4" in str(v.get("src", "")))],
+                    })
+                if photos or videos:
+                    u_info = sd.get("user") or {}
+                    tweet = {
+                        "id": tweet_id,
+                        "text": sd.get("text") or "",
+                        "author": {"name": u_info.get("name"), "screen_name": u_info.get("screen_name", user)},
+                        "likes": sd.get("favorite_count") or 0,
+                        "media": {"photos": photos, "videos": videos},
+                    }
+        except Exception:
+            pass
+
+    if not tweet:
         return None
 
     media = tweet.get("media") or {}
     photos = media.get("photos") or []
     videos = media.get("videos") or []
+    if not photos and not videos and isinstance(tweet.get("quote"), dict):
+        qmedia = tweet["quote"].get("media") or {}
+        photos = qmedia.get("photos") or []
+        videos = qmedia.get("videos") or []
 
     author = tweet.get("author") or {}
     channel = author.get("name") or f"@{author.get('screen_name', 'X_User')}"
@@ -1046,6 +1175,7 @@ def _fetch_fxtwitter_tweet(url: str) -> Optional[dict]:
         "video_qualities": video_qualities,
         "audio_qualities": [
             {"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps (High Quality MP3)"},
+            {"format": "mp3", "bitrate": "192kbps", "quality_label": "192 kbps (Standard MP3)"},
             {"format": "wav", "bitrate": "lossless", "quality_label": "Lossless WAV (Studio Audio)"},
         ] if video_qualities else [],
         "image_qualities": image_qualities,
@@ -1054,8 +1184,8 @@ def _fetch_fxtwitter_tweet(url: str) -> Optional[dict]:
 
 def _fetch_reddit_pullpush(url: str) -> Optional[dict]:
     """
-    Unauthenticated Reddit video, GIF & multi-image gallery extractor via PullPush archive index
-    when Reddit's primary endpoint gates unauthenticated requests.
+    Fast unauthenticated Reddit video, GIF & multi-image gallery extractor using Arctic Shift,
+    PullPush, and rxddit embed metadata when Reddit gates unauthenticated requests.
     """
     post_id = ""
     m = re.search(r"/comments/([a-z0-9]+)", url, flags=re.I)
@@ -1069,12 +1199,12 @@ def _fetch_reddit_pullpush(url: str) -> Optional[dict]:
         return None
 
     post = None
-    for endpoint in (
-        f"https://api.pullpush.io/reddit/search/submission/?ids={post_id}",
-        f"https://arctic-shift.photon-reddit.com/api/posts/ids?ids={post_id}",
+    for endpoint, t_sec in (
+        (f"https://arctic-shift.photon-reddit.com/api/posts/ids?ids={post_id}", 5.0),
+        (f"https://api.pullpush.io/reddit/search/submission/?ids={post_id}", 4.0),
     ):
         try:
-            r = httpx.get(endpoint, timeout=8.0)
+            r = httpx.get(endpoint, timeout=t_sec)
             if r.status_code == 200:
                 items = r.json().get("data") or []
                 if items:
@@ -1082,6 +1212,65 @@ def _fetch_reddit_pullpush(url: str) -> Optional[dict]:
                     break
         except Exception as e:
             logger.debug(f"Reddit archive fallback ({endpoint.split('/')[2]}) error for {post_id}: {e}")
+
+    # Fast OG-meta fallback for brand-new Reddit posts not yet indexed in archive APIs
+    if not post:
+        try:
+            parsed_rd = urlparse(url)
+            rx_url = f"https://rxddit.com{parsed_rd.path}"
+            rrx = _curl_cffi_get(rx_url, timeout=6.0)
+            if getattr(rrx, "status_code", 0) == 200 and getattr(rrx, "text", ""):
+                rhtml = rrx.text
+                og_vid = re.search(r'<meta[^>]+property="og:video(?::url)?"[^>]+content="([^"]+)"', rhtml)
+                og_img = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', rhtml)
+                og_tit = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', rhtml)
+                rtitle = (og_tit.group(1).strip()[:80] if og_tit else "Reddit Post")
+                if og_vid:
+                    vurl = og_vid.group(1).replace("&amp;", "&")
+                    thumb_u = og_img.group(1).replace("&amp;", "&") if og_img else ""
+                    _cache_set(_FALLBACK_STREAMS, url, {"mp4_variants": [{"height": 720, "url": vurl, "bitrate": 2000000}]})
+                    return {
+                        "id": post_id,
+                        "title": rtitle,
+                        "channel": "Reddit Post",
+                        "duration_seconds": 0,
+                        "duration_formatted": "0:00",
+                        "view_count": 0,
+                        "like_count": 0,
+                        "thumbnail": thumb_u,
+                        "platform": {"id": "reddit", "name": "Reddit", "color": "#FF4500"},
+                        "webpage_url": url,
+                        "description": rtitle,
+                        "is_image_only": False,
+                        "is_multi_image": False,
+                        "gallery_images": [{"id": "img_0", "index": 1, "url": thumb_u, "preview_url": thumb_u, "resolution": "Cover", "ext": "jpg", "title": rtitle}] if thumb_u else [],
+                        "video_qualities": [{"format_id": "reddit-720", "resolution": "720p", "height": 720, "ext": "mp4", "filesize_mb": 0}],
+                        "audio_qualities": [{"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps MP3"}],
+                        "image_qualities": [{"format_id": "image-orig", "resolution": "Cover", "width": 1280, "height": 720, "ext": "jpg", "filesize_mb": 0, "url": thumb_u, "quality_label": "Cover Image"}] if thumb_u else [],
+                    }
+                elif og_img:
+                    iurl = og_img.group(1).replace("&amp;", "&")
+                    return {
+                        "id": post_id,
+                        "title": rtitle,
+                        "channel": "Reddit Post",
+                        "duration_seconds": 0,
+                        "duration_formatted": "0:00",
+                        "view_count": 0,
+                        "like_count": 0,
+                        "thumbnail": iurl,
+                        "platform": {"id": "reddit", "name": "Reddit", "color": "#FF4500"},
+                        "webpage_url": url,
+                        "description": rtitle,
+                        "is_image_only": True,
+                        "is_multi_image": False,
+                        "gallery_images": [{"id": "img_0", "index": 1, "url": iurl, "preview_url": iurl, "resolution": "Original Ultra HD", "ext": "jpg", "title": rtitle}],
+                        "video_qualities": [],
+                        "audio_qualities": [],
+                        "image_qualities": [{"format_id": "image-orig", "resolution": "Original Ultra HD", "width": 1920, "height": 1920, "ext": "jpg", "filesize_mb": 0, "url": iurl, "quality_label": "Original Reddit Image"}],
+                    }
+        except Exception:
+            pass
 
     if not post:
         return None
@@ -1516,7 +1705,7 @@ def _fetch_tiktok_tikwm(url: str) -> Optional[dict]:
 
 
 def _extract_facebook_fallback(url: str) -> Optional[dict]:
-    """Rescue fallback for public Facebook Reels/Watch links when yt-dlp encounters GraphQL errors."""
+    """Rescue fallback for public Facebook Reels/Watch/Video/Photo links when yt-dlp encounters GraphQL errors."""
     try:
         r = _curl_cffi_get(url, headers={"Accept-Language": "en-US,en;q=0.9"}, timeout=12.0)
         if getattr(r, "status_code", 0) != 200 or not getattr(r, "text", ""):
@@ -1525,8 +1714,16 @@ def _extract_facebook_fallback(url: str) -> Optional[dict]:
     except Exception:
         return None
 
-    hd_m = re.search(r'"browser_native_hd_url":"([^"]+)"', html) or re.search(r'"playable_url_quality_hd":"([^"]+)"', html)
-    sd_m = re.search(r'"browser_native_sd_url":"([^"]+)"', html) or re.search(r'"playable_url":"([^"]+)"', html)
+    hd_m = (
+        re.search(r'"browser_native_hd_url":"([^"]+)"', html)
+        or re.search(r'"playable_url_quality_hd":"([^"]+)"', html)
+        or re.search(r'"hd_src":"([^"]+)"', html)
+    )
+    sd_m = (
+        re.search(r'"browser_native_sd_url":"([^"]+)"', html)
+        or re.search(r'"playable_url":"([^"]+)"', html)
+        or re.search(r'"sd_src":"([^"]+)"', html)
+    )
     og_v = re.search(r'<meta[^>]+property="og:video(?::url)?"[^>]+content="([^"]+)"', html)
 
     variants = []
@@ -1538,15 +1735,21 @@ def _extract_facebook_fallback(url: str) -> Optional[dict]:
                 variants.append({"height": label_h, "url": clean_v, "bitrate": label_h * 2000})
                 video_qualities.append({"format_id": f"fb-{label_h}", "resolution": f"{label_h}p", "height": label_h, "ext": "mp4", "filesize_mb": 0})
 
-    if not variants:
-        return None
-
     title_m = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)"', html)
     thumb_m = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', html)
-    title = title_m.group(1).strip()[:80] if title_m else "Facebook Video"
+    title = title_m.group(1).strip()[:80] if title_m else "Facebook Media"
     thumb = thumb_m.group(1).replace("&amp;", "&") if thumb_m else ""
+    if thumb and any(skip in thumb.lower() for skip in ("rsrc.php", "static.xx.fbcdn", "fb_icon")):
+        thumb = ""
 
-    _cache_set(_FALLBACK_STREAMS, url, {"mp4_variants": variants, "headers": {"Referer": "https://www.facebook.com/"}})
+    # Allow public Facebook photo posts to extract cleanly if no video stream exists
+    if not variants and not thumb:
+        return None
+
+    if variants:
+        _cache_set(_FALLBACK_STREAMS, url, {"mp4_variants": variants, "headers": {"Referer": "https://www.facebook.com/"}})
+
+    is_img_only = len(variants) == 0 and bool(thumb)
     return {
         "id": "facebook_media",
         "title": title,
@@ -1559,13 +1762,270 @@ def _extract_facebook_fallback(url: str) -> Optional[dict]:
         "platform": {"id": "facebook", "name": "Facebook", "color": "#1877F2"},
         "webpage_url": url,
         "description": title[:300],
-        "is_image_only": False,
+        "is_image_only": is_img_only,
         "is_multi_image": False,
-        "gallery_images": [{"id": "img_0", "index": 1, "url": thumb, "preview_url": thumb, "resolution": "Poster", "ext": "jpg", "title": title}] if thumb else [],
+        "gallery_images": [{"id": "img_0", "index": 1, "url": thumb, "preview_url": thumb, "resolution": "Original Ultra HD" if is_img_only else "Poster", "ext": "jpg", "title": title}] if thumb else [],
         "video_qualities": video_qualities,
-        "audio_qualities": [{"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps MP3"}],
-        "image_qualities": [{"format_id": "image-orig", "resolution": "Poster", "width": 1280, "height": 720, "ext": "jpg", "filesize_mb": 0, "url": thumb, "quality_label": "Video Thumbnail"}] if thumb else [],
+        "audio_qualities": [
+            {"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps (High Quality MP3)"},
+            {"format": "mp3", "bitrate": "192kbps", "quality_label": "192 kbps (Standard MP3)"},
+            {"format": "wav", "bitrate": "lossless", "quality_label": "Lossless WAV (Studio Audio)"},
+        ] if video_qualities else [],
+        "image_qualities": [{"format_id": "image-orig", "resolution": "Original Ultra HD" if is_img_only else "Poster", "width": 1280, "height": 720, "ext": "jpg", "filesize_mb": 0, "url": thumb, "quality_label": "Original Photo" if is_img_only else "Video Thumbnail"}] if thumb else [],
     }
+
+
+def _extract_imgur_post(url: str) -> Optional[dict]:
+    """
+    Extract complete multi-photo albums and MP4/GIFV animations from Imgur via public API v1.
+    Prevents Imgur's client-side SPA HTML shell from truncating albums to a single preview image.
+    """
+    parsed = urlparse(url)
+    path_parts = [p for p in parsed.path.strip("/").split("/") if p]
+    if not path_parts:
+        return None
+
+    is_album = path_parts[0] in ("a", "gallery")
+    raw_id = path_parts[1] if is_album and len(path_parts) > 1 else path_parts[-1]
+    raw_id = raw_id.split(".")[0]
+    if raw_id in ("hot", "top", "new", "upload", "search", "user", "t"):
+        return None
+
+    candidates_id = [raw_id]
+    if "-" in raw_id and len(raw_id.rsplit("-", 1)[-1]) >= 5:
+        candidates_id.append(raw_id.rsplit("-", 1)[-1])
+
+    client_id = "546c25a59c58ad7"
+    data = None
+    kinds = ("albums", "posts", "media") if is_album else ("posts", "albums", "media")
+    for cid in candidates_id:
+        for kind in kinds:
+            api_u = f"https://api.imgur.com/post/v1/{kind}/{cid}?client_id={client_id}&include=media"
+            try:
+                r = httpx.get(api_u, headers={"User-Agent": DEFAULT_BROWSER_UA}, timeout=8.0)
+                if r.status_code == 200:
+                    payload = r.json()
+                    if isinstance(payload, dict) and (payload.get("media") or payload.get("url")):
+                        data = payload
+                        break
+            except Exception:
+                pass
+        if data:
+            break
+
+    if not data:
+        return None
+
+    title = (data.get("title") or data.get("name") or "Imgur Post").strip()[:80]
+    acct = data.get("account") or {}
+    channel = acct.get("username") or "Imgur User"
+    media_items = data.get("media") or ([data] if data.get("url") else [])
+
+    gallery_images: list[dict] = []
+    image_qualities: list[dict] = []
+    mp4_variants: list[dict] = []
+    video_qualities: list[dict] = []
+
+    for m_item in media_items:
+        m_url = m_item.get("url") or ""
+        if not m_url:
+            continue
+        m_type = (m_item.get("type") or "").lower()
+        mime = (m_item.get("mime_type") or "").lower()
+        w = int(m_item.get("width") or 0)
+        h = int(m_item.get("height") or 0)
+
+        if m_type == "video" or mime.startswith("video/") or m_url.lower().endswith((".mp4", ".webm")):
+            vh = h or 720
+            if not any(v["url"] == m_url for v in mp4_variants):
+                mp4_variants.append({"height": vh, "url": m_url, "bitrate": vh * 2500})
+                if not any(q["height"] == vh for q in video_qualities):
+                    video_qualities.append({
+                        "format_id": f"imgur-{vh}",
+                        "resolution": f"{vh}p",
+                        "height": vh,
+                        "ext": "mp4",
+                        "filesize_mb": round((m_item.get("size") or 0) / (1024 * 1024), 1),
+                    })
+        else:
+            ext = m_url.split("?")[0].rsplit(".", 1)[-1].lower()
+            if ext not in ("jpg", "jpeg", "png", "webp", "gif"):
+                ext = "jpg"
+            elif ext == "jpeg":
+                ext = "jpg"
+            idx = len(gallery_images)
+            gallery_images.append({
+                "id": f"img_{idx}",
+                "index": idx + 1,
+                "url": m_url,
+                "preview_url": m_url,
+                "resolution": f"{w}x{h}" if w and h else "Original Ultra HD",
+                "ext": ext,
+                "title": f"Photo #{idx + 1}" if len(media_items) > 1 else title,
+            })
+
+    if not gallery_images and not video_qualities:
+        return None
+
+    if mp4_variants:
+        mp4_variants.sort(key=lambda x: x["height"], reverse=True)
+        video_qualities.sort(key=lambda x: x["height"], reverse=True)
+        _cache_set(_FALLBACK_STREAMS, url, {"mp4_variants": mp4_variants, "headers": {"Referer": "https://imgur.com/"}})
+
+    if gallery_images:
+        image_qualities.append({
+            "format_id": "image-orig",
+            "resolution": f"Imgur Album ({len(gallery_images)} Photos)" if len(gallery_images) > 1 else "Original Ultra HD",
+            "width": 1920,
+            "height": 1920,
+            "ext": gallery_images[0]["ext"],
+            "filesize_mb": 0,
+            "url": gallery_images[0]["url"],
+            "quality_label": "Full Resolution Imgur Album" if len(gallery_images) > 1 else "Original Imgur Photo",
+        })
+
+    return {
+        "id": str(data.get("id") or candidates_id[0]),
+        "title": title,
+        "channel": channel,
+        "duration_seconds": 0,
+        "duration_formatted": "0:00",
+        "view_count": int(data.get("views") or 0),
+        "like_count": int(data.get("point_count") or data.get("upvote_count") or 0),
+        "thumbnail": gallery_images[0]["preview_url"] if gallery_images else "",
+        "platform": {"id": "imgur", "name": "Imgur", "color": "#1BB76E"},
+        "webpage_url": url,
+        "description": (data.get("description") or title)[:300],
+        "is_image_only": len(video_qualities) == 0 and len(gallery_images) > 0,
+        "is_multi_image": len(gallery_images) > 1,
+        "gallery_images": gallery_images,
+        "video_qualities": video_qualities,
+        "audio_qualities": [
+            {"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps MP3"},
+        ] if video_qualities else [],
+        "image_qualities": image_qualities,
+    }
+
+
+def _extract_vimeo_fallback(url: str) -> Optional[dict]:
+    """
+    Extract public Vimeo videos via Vimeo's player embed endpoint (player.vimeo.com/video/<id>)
+    when Vimeo's main web client prompts for login cookies.
+    """
+    m = re.search(r"vimeo\.com/(?:channels/[^/]+/|groups/[^/]+/videos/|video/)?(\d+)", url)
+    if not m:
+        return None
+    vid_id = m.group(1)
+    player_url = f"https://player.vimeo.com/video/{vid_id}"
+    req_headers = {"Referer": "https://vimeo.com/", "User-Agent": DEFAULT_BROWSER_UA}
+
+    # 1. Try yt-dlp directly on the player embed URL (cleanest quality selection + muxing)
+    try:
+        import yt_dlp
+        opts = _get_base_opts("vimeo")
+        opts["skip_download"] = True
+        opts["retries"] = 1
+        opts["socket_timeout"] = 10
+        opts["http_headers"]["Referer"] = "https://vimeo.com/"
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(player_url, download=False)
+            if info and info.get("formats"):
+                v_quals, has_audio = _build_video_qualities(info["formats"], "vimeo", info.get("height"))
+                if v_quals:
+                    _cache_set(_FALLBACK_STREAMS, url, {"ytdlp_url": player_url, "headers": {"Referer": "https://vimeo.com/"}})
+                    thumb = info.get("thumbnail") or ""
+                    title = (info.get("title") or f"Vimeo Video {vid_id}")[:100]
+                    dur = int(info.get("duration") or 0)
+                    return {
+                        "id": vid_id,
+                        "title": title,
+                        "channel": info.get("uploader") or info.get("channel") or "Vimeo Creator",
+                        "duration_seconds": dur,
+                        "duration_formatted": format_seconds(dur),
+                        "view_count": info.get("view_count") or 0,
+                        "like_count": info.get("like_count") or 0,
+                        "thumbnail": thumb,
+                        "platform": {"id": "vimeo", "name": "Vimeo", "color": "#1AB7EA"},
+                        "webpage_url": url,
+                        "description": (info.get("description") or title)[:300],
+                        "is_image_only": False,
+                        "is_multi_image": False,
+                        "gallery_images": [{"id": "img_0", "index": 1, "url": thumb, "preview_url": thumb, "resolution": "Poster", "ext": "jpg", "title": title}] if thumb else [],
+                        "video_qualities": v_quals,
+                        "audio_qualities": [
+                            {"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps (High Quality MP3)"},
+                            {"format": "mp3", "bitrate": "192kbps", "quality_label": "192 kbps (Standard MP3)"},
+                            {"format": "wav", "bitrate": "lossless", "quality_label": "Lossless WAV (Studio Audio)"},
+                        ] if has_audio else [],
+                        "image_qualities": [{"format_id": "image-orig", "resolution": "Poster", "width": 1280, "height": 720, "ext": "jpg", "filesize_mb": 0, "url": thumb, "quality_label": "Video Thumbnail"}] if thumb else [],
+                    }
+    except Exception as e:
+        logger.debug(f"Vimeo player yt-dlp fallback failed for {vid_id}: {e}")
+
+    # 2. Direct player config JSON fallback (progressive MP4 or HLS playlist)
+    try:
+        r = httpx.get(f"{player_url}/config", headers=req_headers, timeout=10.0)
+        if r.status_code != 200:
+            return None
+        cfg = r.json()
+        vid = cfg.get("video") or {}
+        files = (cfg.get("request") or {}).get("files") or {}
+        prog = files.get("progressive") or []
+        hls_info = files.get("hls") or {}
+        hls_cdns = hls_info.get("cdns") or {}
+        def_cdn = hls_info.get("default_cdn")
+        hls_url = ((hls_cdns.get(def_cdn) if def_cdn else None) or (next(iter(hls_cdns.values()), {}) if hls_cdns else {})).get("url")
+
+        mp4_variants = []
+        v_quals = []
+        seen_h = set()
+        for p in sorted(prog, key=lambda x: int(x.get("height") or 0), reverse=True):
+            vh = int(p.get("height") or 720)
+            if p.get("url"):
+                mp4_variants.append({"height": vh, "url": p["url"], "bitrate": int(p.get("bitrate") or vh * 2000)})
+                if vh not in seen_h:
+                    seen_h.add(vh)
+                    v_quals.append({"format_id": f"vimeo-{vh}", "resolution": f"{vh}p", "height": vh, "ext": "mp4", "filesize_mb": 0})
+
+        if mp4_variants:
+            _cache_set(_FALLBACK_STREAMS, url, {"mp4_variants": mp4_variants, "headers": {"Referer": "https://vimeo.com/"}})
+        elif hls_url:
+            _cache_set(_FALLBACK_STREAMS, url, {"ytdlp_url": hls_url, "headers": {"Referer": "https://vimeo.com/"}})
+            for vh in (1080, 720, 480):
+                v_quals.append({"format_id": f"vimeo-hls-{vh}", "resolution": f"{vh}p", "height": vh, "ext": "mp4", "filesize_mb": 0})
+        else:
+            return None
+
+        thumbs = vid.get("thumbs") or {}
+        thumb = thumbs.get("1280") or thumbs.get("960") or thumbs.get("640") or thumbs.get("base") or ""
+        title = (vid.get("title") or f"Vimeo Video {vid_id}")[:100]
+        dur = int(vid.get("duration") or 0)
+        owner = (vid.get("owner") or {}).get("name") or "Vimeo Creator"
+        return {
+            "id": vid_id,
+            "title": title,
+            "channel": owner,
+            "duration_seconds": dur,
+            "duration_formatted": format_seconds(dur),
+            "view_count": 0,
+            "like_count": 0,
+            "thumbnail": thumb,
+            "platform": {"id": "vimeo", "name": "Vimeo", "color": "#1AB7EA"},
+            "webpage_url": url,
+            "description": title,
+            "is_image_only": False,
+            "is_multi_image": False,
+            "gallery_images": [{"id": "img_0", "index": 1, "url": thumb, "preview_url": thumb, "resolution": "Poster", "ext": "jpg", "title": title}] if thumb else [],
+            "video_qualities": v_quals,
+            "audio_qualities": [
+                {"format": "mp3", "bitrate": "320kbps", "quality_label": "320 kbps (High Quality MP3)"},
+                {"format": "mp3", "bitrate": "192kbps", "quality_label": "192 kbps (Standard MP3)"},
+                {"format": "wav", "bitrate": "lossless", "quality_label": "Lossless WAV (Studio Audio)"},
+            ],
+            "image_qualities": [{"format_id": "image-orig", "resolution": "Poster", "width": 1280, "height": 720, "ext": "jpg", "filesize_mb": 0, "url": thumb, "quality_label": "Video Thumbnail"}] if thumb else [],
+        }
+    except Exception:
+        return None
 
 
 def _extract_pinterest_pin(url: str) -> Optional[dict]:
@@ -1992,6 +2452,17 @@ def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
         except Exception as e:
             logger.warning(f"Pinterest image extraction error: {e}")
 
+    # 2b. Imgur multi-photo galleries & single images (SPA HTML has no og:image tags)
+    if platform_id == "imgur" or "imgur.com" in url.lower():
+        im_data = _extract_imgur_post(url)
+        if im_data and im_data.get("gallery_images"):
+            return {
+                "title": im_data["title"],
+                "thumbnail": im_data["thumbnail"],
+                "image_qualities": im_data["image_qualities"],
+                "gallery_images": im_data["gallery_images"],
+            }
+
     # 3. Twitter / X Image Posts via FxTwitter API (single or multi-photo)
     elif platform_id == "twitter" or "x.com" in url or "twitter.com" in url:
         fx = _fetch_fxtwitter_tweet(url)
@@ -2014,7 +2485,7 @@ def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
                 "gallery_images": ig_data["gallery_images"],
             }
 
-    # 5. Reddit Image & Gallery Posts via PullPush fallback
+    # 5. Reddit Image & Gallery Posts via PullPush/Arctic Shift fallback
     elif platform_id == "reddit":
         rd = _fetch_reddit_pullpush(url)
         if rd and rd.get("gallery_images"):
@@ -2034,6 +2505,17 @@ def extract_image_post_info(url: str, platform_id: str = "other") -> dict:
                 "thumbnail": bsky["thumbnail"],
                 "image_qualities": bsky["image_qualities"],
                 "gallery_images": bsky["gallery_images"],
+            }
+
+    # 7. Facebook Public Photo fallback
+    elif platform_id == "facebook":
+        fb_img = _extract_facebook_fallback(url)
+        if fb_img and fb_img.get("gallery_images"):
+            return {
+                "title": fb_img["title"],
+                "thumbnail": fb_img["thumbnail"],
+                "image_qualities": fb_img["image_qualities"],
+                "gallery_images": fb_img["gallery_images"],
             }
 
     return {
@@ -2350,10 +2832,10 @@ def download_album_zip(
 
 _YT_COOKIE_FILE: Optional[str] = None
 _YOUTUBE_CLIENT_STRATEGIES: list[Optional[list[str]]] = [
-    None,                              # Modern yt-dlp default (tv_samsung, visionos + Deno EJS + bgutil POT)
-    ["visionos", "android_sdkless"],   # Datacenter-resilient JSless/visionOS fallback
-    ["tv_downgraded", "tv_simply", "web_embedded"],
-    ["mweb", "android_vr", "ios_producer"],
+    None,                                     # Modern yt-dlp default (Deno EJS + bgutil POT if active)
+    ["tv", "tv_simply", "tv_downgraded"],     # TV / embedded JS-light Innertube clients
+    ["visionos", "android_vr"],               # VisionOS / Android VR clients
+    ["mweb", "web_embedded"],                 # Mobile Web / Embed clients
 ]
 
 
@@ -2514,8 +2996,8 @@ def _build_video_qualities(formats: list[dict], platform_id: str, fallback_heigh
     if not video_qualities and formats:
         for f in formats:
             height = f.get("height")
-            vcodec = f.get("vcodec", "")
-            if height and vcodec and vcodec != "none" and height not in seen_heights:
+            vcodec = f.get("vcodec")
+            if height and vcodec != "none" and height not in seen_heights:
                 seen_heights.add(height)
                 filesize = f.get("filesize") or f.get("filesize_approx") or 0
                 video_qualities.append({
@@ -2622,12 +3104,18 @@ def extract_video_info(url: str) -> dict:
             _cache_set(_INFO_CACHE, url, ig_unified)
             return ig_unified
 
-    # 5b. Fast API-native extractors (TikTok via TikWM + Bluesky video/albums)
+    # 5b. Fast API-native extractors (TikTok TikWM, Twitter FxTwitter, Bluesky XRPC, Imgur API v1)
     if platform["id"] == "tiktok":
         tk = _fetch_tiktok_tikwm(url)
         if tk:
             _cache_set(_INFO_CACHE, url, tk)
             return tk
+
+    if platform["id"] == "twitter":
+        fx = _fetch_fxtwitter_tweet(url)
+        if fx:
+            _cache_set(_INFO_CACHE, url, fx)
+            return fx
 
     if platform["id"] == "bluesky":
         bsky = _extract_bluesky_post(url)
@@ -2635,15 +3123,21 @@ def extract_video_info(url: str) -> dict:
             _cache_set(_INFO_CACHE, url, bsky)
             return bsky
 
+    if platform["id"] == "imgur":
+        im = _extract_imgur_post(url)
+        if im:
+            _cache_set(_INFO_CACHE, url, im)
+            return im
+
     # 6. Standard yt-dlp extraction (fast timeout/retries so blocked domains fail-over immediately)
     import yt_dlp
 
     ydl_opts = _get_base_opts(platform["id"])
     ydl_opts["skip_download"] = True
     ydl_opts["extract_flat"] = False
-    ydl_opts["retries"] = 2
-    ydl_opts["extractor_retries"] = 2
-    ydl_opts["socket_timeout"] = 10
+    ydl_opts["retries"] = 1
+    ydl_opts["extractor_retries"] = 1
+    ydl_opts["socket_timeout"] = 8
 
     info = None
     last_yt_err = ""
@@ -2651,7 +3145,7 @@ def extract_video_info(url: str) -> dict:
         if platform["id"] == "youtube":
             info, used_clients = _extract_yt_with_client_rotation(
                 url,
-                base_extra={"skip_download": True, "extract_flat": False, "retries": 2, "extractor_retries": 2, "socket_timeout": 12},
+                base_extra={"skip_download": True, "extract_flat": False, "retries": 1, "extractor_retries": 1, "socket_timeout": 8},
                 download=False,
             )
             if used_clients:
@@ -2665,6 +3159,12 @@ def extract_video_info(url: str) -> dict:
 
     # 7. Intelligent Platform Fallbacks if yt-dlp returned nothing / hit auth / hit photo-only post
     if not info or not info.get("formats"):
+        if platform["id"] == "vimeo":
+            vim = _extract_vimeo_fallback(url)
+            if vim:
+                _cache_set(_INFO_CACHE, url, vim)
+                return vim
+
         if platform["id"] == "instagram":
             ig_emb = _extract_instagram_embed(url)
             if ig_emb:
@@ -2706,6 +3206,12 @@ def extract_video_info(url: str) -> dict:
             if th:
                 _cache_set(_INFO_CACHE, url, th)
                 return th
+
+        if platform["id"] == "imgur":
+            im = _extract_imgur_post(url)
+            if im:
+                _cache_set(_INFO_CACHE, url, im)
+                return im
 
         if is_likely_image_url(url, platform["id"]):
             img_data = extract_image_post_info(url, platform["id"])
@@ -2936,17 +3442,29 @@ def download_media_file(
 
     _emit_progress(progress_callback, f"Connecting to {platform['name']}...", 5.0)
 
-    # Check if we already have a resolved direct fallback stream (Reddit PullPush / FxTwitter / Threads / IG / FB / TikWM)
+    # Check if we already have a resolved direct fallback stream (Reddit / FxTwitter / Threads / IG / FB / TikWM / Vimeo / Imgur)
     fb = _cache_get(_FALLBACK_STREAMS, url)
-    download_target_url = (fb or {}).get("ytdlp_url") or url
-    if media_type == "audio" and fb and not fb.get("audio_url"):
-        mp4_fallback = fb.get("video_url") or ((fb.get("mp4_variants") or [{}])[0].get("url"))
-        if mp4_fallback and download_target_url == url:
-            download_target_url = mp4_fallback
+    if not fb:
+        if platform["id"] == "tiktok":
+            _fetch_tiktok_tikwm(url)
+            fb = _cache_get(_FALLBACK_STREAMS, url)
+        elif platform["id"] == "twitter":
+            _fetch_fxtwitter_tweet(url)
+            fb = _cache_get(_FALLBACK_STREAMS, url)
+        elif platform["id"] == "bluesky":
+            _extract_bluesky_post(url)
+            fb = _cache_get(_FALLBACK_STREAMS, url)
+        elif platform["id"] == "imgur":
+            _extract_imgur_post(url)
+            fb = _cache_get(_FALLBACK_STREAMS, url)
 
-    # If we have a direct MP4/audio fallback (FxTwitter / Threads / TikWM / Instagram Embed / Facebook):
+    download_target_url = (fb or {}).get("ytdlp_url") or url
+
+    # Direct MP4/audio stream resolution (TikWM / FxTwitter / IG Embed / Facebook / Threads / Vimeo progressive / Imgur)
     direct_stream_url = ""
-    if media_type == "video" and fb and (fb.get("mp4_variants") or fb.get("video_url")):
+    if media_type == "audio" and fb and fb.get("audio_url"):
+        direct_stream_url = fb["audio_url"]
+    elif fb and (fb.get("mp4_variants") or fb.get("video_url")):
         direct_stream_url = fb.get("video_url") or ""
         if not direct_stream_url and fb.get("mp4_variants"):
             target_h = int(re.sub(r"\D", "", quality) or 720)
@@ -2954,15 +3472,15 @@ def download_media_file(
             matching = [v for v in variants if v["height"] <= target_h]
             chosen = matching[0] if matching else variants[0]
             direct_stream_url = chosen["url"]
-    elif media_type == "audio" and fb and fb.get("audio_url"):
-        direct_stream_url = fb["audio_url"]
 
     if direct_stream_url:
         temp_dir = tempfile.mkdtemp(prefix="viralscope_dl_")
-        out_ext = "mp3" if media_type == "audio" else "mp4"
-        out_mime = "audio/mpeg" if media_type == "audio" else "video/mp4"
-        out_file = os.path.join(temp_dir, f"output.{out_ext}")
-        req_headers = {"User-Agent": DEFAULT_BROWSER_UA, **(fb.get("headers") or {})}
+        needs_audio_transcode = media_type == "audio" and not (fb or {}).get("audio_url")
+        raw_file = os.path.join(temp_dir, "raw_input.mp4" if needs_audio_transcode else "output.mp4")
+        out_ext = ("wav" if quality == "wav" else "mp3") if media_type == "audio" else "mp4"
+        out_mime = f"audio/{out_ext}" if media_type == "audio" else "video/mp4"
+        out_file = os.path.join(temp_dir, f"output.{out_ext}") if needs_audio_transcode else raw_file
+        req_headers = {"User-Agent": DEFAULT_BROWSER_UA, **((fb or {}).get("headers") or {})}
         stage_label = f"Downloading {platform['name']} {'Audio' if media_type == 'audio' else 'HD MP4'}..."
         try:
             try:
@@ -2970,27 +3488,45 @@ def download_media_file(
                     _download_url_with_progress(
                         client,
                         direct_stream_url,
-                        out_file,
+                        raw_file,
                         headers=req_headers,
                         progress_callback=progress_callback,
                         stage=stage_label,
                     )
             except Exception:
-                # Retry direct stream with Chrome TLS impersonation (bypasses TikTok/FB CDN 403/503)
+                # Retry direct stream with Chrome TLS impersonation (bypasses TikTok/FB/IG CDN 403/503)
                 from curl_cffi import requests as c_req
                 rc = c_req.get(direct_stream_url, headers=req_headers, impersonate="chrome", timeout=60.0, allow_redirects=True)
                 rc.raise_for_status()
-                with open(out_file, "wb") as f:
+                with open(raw_file, "wb") as f:
                     f.write(rc.content)
-                _emit_progress(progress_callback, stage_label, 95.0, downloaded_mb=len(rc.content) / (1024 * 1024))
+                _emit_progress(progress_callback, stage_label, 90.0 if needs_audio_transcode else 95.0, downloaded_mb=len(rc.content) / (1024 * 1024))
 
-            if os.path.exists(out_file) and os.path.getsize(out_file) > 1024:
+            if os.path.exists(raw_file) and os.path.getsize(raw_file) > 1024:
+                if needs_audio_transcode:
+                    _emit_progress(progress_callback, "Extracting studio audio via FFmpeg...", 93.0)
+                    ff_cmd = ["ffmpeg", "-y", "-i", raw_file, "-vn"]
+                    if out_ext == "wav":
+                        ff_cmd.extend(["-acodec", "pcm_s16le", out_file])
+                    else:
+                        br = "320k" if quality == "320" else "192k"
+                        ff_cmd.extend(["-acodec", "libmp3lame", "-b:a", br, out_file])
+                    p = subprocess.run(ff_cmd, capture_output=True, text=True)
+                    if p.returncode == 0 and os.path.exists(out_file) and os.path.getsize(out_file) > 512:
+                        try:
+                            os.remove(raw_file)
+                        except OSError:
+                            pass
+                    else:
+                        raise ValueError(f"FFmpeg audio conversion failed: {p.stderr[:200]}")
+
                 safe_t = re.sub(r'[\\/*?:"<>|]', "_", title or "media").strip()[:50] or "media_download"
                 _emit_progress(progress_callback, "Complete!", 100.0, downloaded_mb=os.path.getsize(out_file) / (1024 * 1024))
                 return out_file, f"{safe_t}_{platform['id']}_{quality}.{out_ext}", out_mime
         except Exception as direct_err:
             logger.warning(f"Direct stream fallback failed, continuing to yt-dlp: {direct_err}")
             cleanup_temp_path(out_file)
+            cleanup_temp_path(raw_file)
 
     import yt_dlp
 
@@ -2998,6 +3534,8 @@ def download_media_file(
     out_template = os.path.join(temp_dir, "output_%(id)s.%(ext)s")
 
     ydl_opts = _get_base_opts(platform["id"])
+    if fb and isinstance(fb.get("headers"), dict):
+        ydl_opts["http_headers"].update(fb["headers"])
     ydl_opts["outtmpl"] = out_template
 
     # Wire real-time yt-dlp progress & postprocessor hooks
@@ -3077,6 +3615,10 @@ def download_media_file(
                 info = entries[0]
         video_title = (info or {}).get("title") or video_title
     except Exception as e:
+        if "drm protected" in str(e).lower():
+            cleanup_temp_path(out_template)
+            raise ValueError(f"{platform['name']} uses DRM copy protection for this stream and cannot be downloaded.")
+
         # Rescue fallbacks if user directly called /download without /info cache populated
         if platform["id"] == "twitter" and not fb:
             fx = _fetch_fxtwitter_tweet(url)
@@ -3092,17 +3634,24 @@ def download_media_file(
                 cleanup_temp_path(out_template)
                 return download_media_file(url, media_type, quality, title=tk["title"], progress_callback=progress_callback)
 
+        if platform["id"] == "vimeo" and not fb:
+            vim = _extract_vimeo_fallback(url)
+            fb_new = _cache_get(_FALLBACK_STREAMS, url)
+            if vim and fb_new and (fb_new.get("ytdlp_url") or fb_new.get("mp4_variants")):
+                cleanup_temp_path(out_template)
+                return download_media_file(url, media_type, quality, title=vim["title"], progress_callback=progress_callback)
+
         if platform["id"] == "instagram" and not fb:
             ig_emb = _extract_instagram_embed(url)
             fb_new = _cache_get(_FALLBACK_STREAMS, url)
-            if ig_emb and fb_new and fb_new.get("video_url") and media_type == "video":
+            if ig_emb and fb_new and fb_new.get("video_url"):
                 cleanup_temp_path(out_template)
                 return download_media_file(url, media_type, quality, title=ig_emb["title"], progress_callback=progress_callback)
 
         if platform["id"] == "facebook" and not fb:
             fb_res = _extract_facebook_fallback(url)
             fb_new = _cache_get(_FALLBACK_STREAMS, url)
-            if fb_res and fb_new and fb_new.get("mp4_variants") and media_type == "video":
+            if fb_res and fb_new and fb_new.get("mp4_variants"):
                 cleanup_temp_path(out_template)
                 return download_media_file(url, media_type, quality, title=fb_res["title"], progress_callback=progress_callback)
 
