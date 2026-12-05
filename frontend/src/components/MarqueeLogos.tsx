@@ -161,8 +161,8 @@ export const MarqueeLogos: React.FC<MarqueeLogosProps> = ({ onSelect, dark = fal
   return (
     <div className="relative w-full overflow-hidden py-1.5 select-none">
       {/* Left / Right Soft Edge Fades */}
-      <div className={`absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r to-transparent z-10 pointer-events-none ${dark ? 'from-[#0B0D17]' : 'from-[#F4F4F7]'}`} />
-      <div className={`absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l to-transparent z-10 pointer-events-none ${dark ? 'from-[#0B0D17]' : 'from-[#F4F4F7]'}`} />
+      <div className={`absolute left-0 top-0 bottom-0 w-8 bg-gradient-to-r to-transparent z-10 pointer-events-none ${dark ? 'from-[#0B0D17]' : 'from-[#F6F1E7]'}`} />
+      <div className={`absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l to-transparent z-10 pointer-events-none ${dark ? 'from-[#0B0D17]' : 'from-[#F6F1E7]'}`} />
 
       {/* Marquee Track */}
       <div className="animate-marquee-smooth flex items-center gap-2">
@@ -170,17 +170,17 @@ export const MarqueeLogos: React.FC<MarqueeLogosProps> = ({ onSelect, dark = fal
           <button
             key={`${p.id}-${idx}`}
             onClick={() => onSelect(p.name, p.prompt)}
-            className={`flex items-center gap-2 px-3 py-1.5 border hover:border-[#FF4D26] rounded-full shadow-2xs hover:shadow-xs transition-all active:scale-95 flex-shrink-0 group cursor-pointer ${
+            className={`flex items-center gap-2 px-3 py-1.5 border-2 hover:border-[#E8194A] rounded-full transition-all active:translate-y-0.5 flex-shrink-0 group cursor-pointer ${
               dark
-                ? 'bg-[#15192B] border-white/10 text-white'
-                : 'bg-white border-black/[0.07]'
+                ? 'bg-[#15192B] border-white/15 shadow-[0_2px_0_#05060C] text-[#F4F2FC]'
+                : 'bg-white border-[#17121F] shadow-[0_2px_0_#17121F] text-[#17121F]'
             }`}
           >
             <div className="flex-shrink-0 flex items-center justify-center transition-transform group-hover:scale-110">
               {p.icon}
             </div>
-            <span className={`text-[11px] font-display font-bold group-hover:text-[#FF4D26] transition-colors whitespace-nowrap ${
-              dark ? 'text-white' : 'text-[#0F0F12]'
+            <span className={`text-[11px] font-display font-bold group-hover:text-[#E8194A] transition-colors whitespace-nowrap ${
+              dark ? 'text-[#F4F2FC]' : 'text-[#17121F]'
             }`}>
               {p.name}
             </span>

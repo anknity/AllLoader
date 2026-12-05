@@ -4,15 +4,16 @@
   --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
   --font-display: 'Outfit', 'Plus Jakarta Sans', sans-serif;
   --font-tech: 'Space Grotesk', sans-serif;
-  
-  --color-coral: #FF4D26;
-  --color-coral-hover: #E03A14;
-  --color-coral-light: #FFF0ED;
-  --color-dark: #0F0F12;
-  --color-dark-surface: #17171C;
-  --color-gray-bg: #F4F4F7;
-  --color-gray-card: #EAEAEA;
-  --color-gray-subtle: #D8D8DF;
+
+  --color-coral: #E8194A;
+  --color-coral-hover: #BD0B3D;
+  --color-coral-light: #FFF0F3;
+  --color-ink: #17121F;
+  --color-paper: #F6F1E7;
+  --color-paper-sub: #EFE8DA;
+  --color-midnight: #0B0D17;
+  --color-midnight-card: #15192B;
+  --color-midnight-sub: #101322;
 }
 
 /* Hide scrollbars for clean mobile feel */
@@ -39,9 +40,22 @@
 
 body {
   font-family: 'Plus Jakarta Sans', sans-serif;
-  background-color: #F4F4F7;
-  color: #0F0F12;
+  background-color: #F6F1E7;
+  color: #17121F;
   overscroll-behavior-y: none;
+  background-image:
+    linear-gradient(to right, rgba(23, 18, 31, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(23, 18, 31, 0.035) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+html[data-aura-theme="dark"] body {
+  background-color: #0B0D17;
+  color: #F4F2FC;
+  background-image:
+    linear-gradient(to right, rgba(145, 165, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(145, 165, 255, 0.045) 1px, transparent 1px);
+  background-size: 28px 28px;
 }
 
 /* Infinite Marquee for official platform logos */
@@ -65,5 +79,3 @@ body {
 .animate-marquee-smooth:active {
   animation-play-state: paused;
 }
-
-

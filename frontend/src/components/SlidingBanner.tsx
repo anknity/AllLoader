@@ -59,9 +59,10 @@ const SLIDES: SlideItem[] = [
 
 interface SlidingBannerProps {
   onSelectType: (type: 'video' | 'audio' | 'image', customPlaceholder?: string) => void
+  dark?: boolean
 }
 
-export const SlidingBanner: React.FC<SlidingBannerProps> = ({ onSelectType }) => {
+export const SlidingBanner: React.FC<SlidingBannerProps> = ({ onSelectType, dark = false }) => {
   const [current, setCurrent] = useState(0)
   const [isPaused, setIsPaused] = useState(false)
 
@@ -77,20 +78,24 @@ export const SlidingBanner: React.FC<SlidingBannerProps> = ({ onSelectType }) =>
 
   return (
     <div
-      className="relative rounded-[26px] overflow-hidden border border-black/[0.08] shadow-sm select-none group"
+      className={`relative rounded-2xl overflow-hidden border-2 bg-[#07130F] min-h-[162px] select-none group transition-all ${
+        dark
+          ? 'border-white/15 shadow-[0_4px_0_#05060C]'
+          : 'border-[#17121F] shadow-[0_4px_0_#17121F]'
+      }`}
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
       onTouchStart={() => setIsPaused(true)}
       onTouchEnd={() => setIsPaused(false)}
     >
-      <AnimatePresence mode="wait">
+      <AnimatePresence mode="popLayout" initial={false}>
         <motion.div
           key={slide.id}
-          initial={{ opacity: 0, scale: 0.98 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.98 }}
-          transition={{ duration: 0.4, ease: 'easeInOut' }}
-          className={`relative p-5 sm:p-6 bg-gradient-to-br ${slide.gradient} text-white min-h-[180px] flex flex-col justify-between overflow-hidden`}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.25, ease: 'easeInOut' }}
+          className={`relative p-4 sm:p-5 bg-gradient-to-br ${slide.gradient} text-white min-h-[162px] flex flex-col justify-between overflow-hidden`}
         >
           {/* Background Illustration Artwork */}
           {slide.image && (
@@ -106,13 +111,13 @@ export const SlidingBanner: React.FC<SlidingBannerProps> = ({ onSelectType }) =>
             <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold font-mono tracking-wider border backdrop-blur-xs ${slide.tagColor}`}>
               {slide.tag}
             </span>
-            <span className="text-[10px] font-mono font-bold text-white/80 bg-black/40 border border-white/10 px-2.5 py-0.5 rounded-full backdrop-blur-md">
+            <span className="text-[10px] font-mono font-bold text-white/85 bg-black/45 border border-white/15 px-2.5 py-0.5 rounded-full backdrop-blur-md">
               {slide.badgeText}
             </span>
           </div>
 
           {/* Middle Content */}
-          <div className="my-2 z-10 max-w-[85%] space-y-1">
+          <div className="my-2 z-10 max-w-[88%] space-y-1">
             <h3 className="font-display font-extrabold text-base sm:text-lg leading-tight flex items-center gap-2 drop-shadow-sm">
               <span className="text-xl">{slide.icon}</span>
               <span>{slide.title}</span>
@@ -126,7 +131,7 @@ export const SlidingBanner: React.FC<SlidingBannerProps> = ({ onSelectType }) =>
           <div className="flex items-center justify-between pt-1 z-10">
             <button
               onClick={() => onSelectType(slide.targetType, slide.prompt)}
-              className="px-3.5 py-1.5 bg-white text-[#0F0F12] hover:bg-[#FF4D26] hover:text-white rounded-xl text-[11px] font-display font-bold transition-all shadow-md flex items-center gap-1.5 active:scale-95"
+              className="px-3.5 py-1.5 bg-white text-[#17121F] hover:bg-[#E8194A] hover:text-white border-2 border-[#17121F] rounded-xl text-[11px] font-display font-extrabold transition-all shadow-[0_2px_0_#17121F] flex items-center gap-1.5 active:translate-y-0.5"
             >
               <span>Paste & Download</span>
               <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5}>

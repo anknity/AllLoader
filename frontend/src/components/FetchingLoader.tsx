@@ -34,33 +34,35 @@ export const FetchingLoader: React.FC<{ dark?: boolean }> = ({ dark = false }) =
       initial={{ opacity: 0, y: 15 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 15 }}
-      className={`rounded-[26px] border p-6 shadow-xs space-y-5 overflow-hidden relative ${
-        dark ? 'bg-[#15192B] border-white/10' : 'bg-white border-black/[0.06]'
+      className={`rounded-2xl border-2 p-5 space-y-4 overflow-hidden relative ${
+        dark
+          ? 'bg-[#15192B] border-white/15 shadow-[0_4px_0_#05060C]'
+          : 'bg-white border-[#17121F] shadow-[0_4px_0_#17121F]'
       }`}
     >
       {/* Background Ambient Glow */}
-      <div className="absolute -top-10 -right-10 w-36 h-36 bg-[#FF4D26]/10 rounded-full blur-3xl pointer-events-none animate-pulse" />
-      <div className="absolute -bottom-10 -left-10 w-36 h-36 bg-blue-500/10 rounded-full blur-3xl pointer-events-none animate-pulse" />
+      <div className="absolute -top-10 -right-10 w-36 h-36 bg-[#E8194A]/15 rounded-full blur-3xl pointer-events-none animate-pulse" />
+      <div className="absolute -bottom-10 -left-10 w-36 h-36 bg-[#1FC8F0]/15 rounded-full blur-3xl pointer-events-none animate-pulse" />
 
       {/* Center Radar / Spinning Icon */}
-      <div className="flex flex-col items-center justify-center py-4 space-y-4">
-        <div className="relative w-20 h-20 flex items-center justify-center">
+      <div className="flex flex-col items-center justify-center py-3 space-y-3">
+        <div className="relative w-18 h-18 flex items-center justify-center">
           {/* Pulsing Outer Rings */}
           <motion.div
-            className="absolute inset-0 rounded-full border-2 border-[#FF4D26]/30"
+            className="absolute inset-0 rounded-full border-2 border-[#E8194A]/40"
             animate={{ scale: [1, 1.35, 1], opacity: [0.8, 0, 0.8] }}
             transition={{ repeat: Infinity, duration: 1.8, ease: 'easeInOut' }}
           />
           <motion.div
-            className="absolute inset-0 rounded-full border border-blue-500/20"
+            className="absolute inset-0 rounded-full border border-[#1FC8F0]/35"
             animate={{ scale: [1, 1.6, 1], opacity: [0.6, 0, 0.6] }}
             transition={{ repeat: Infinity, duration: 2.4, ease: 'easeInOut', delay: 0.3 }}
           />
 
           {/* Central Rotating Card */}
           <motion.div
-            className="w-14 h-14 rounded-2xl bg-[#0F0F12] text-white flex items-center justify-center text-2xl shadow-lg relative z-10"
-            animate={{ rotate: [0, 10, -10, 0] }}
+            className="w-13 h-13 rounded-2xl bg-[#17121F] border-2 border-[#E8194A] text-white flex items-center justify-center text-2xl shadow-[0_3px_0_#E8194A] relative z-10"
+            animate={{ rotate: [0, 8, -8, 0] }}
             transition={{ repeat: Infinity, duration: 3, ease: 'easeInOut' }}
           >
             <span>{PLATFORM_EMOJIS[emojiIdx]}</span>
@@ -70,7 +72,7 @@ export const FetchingLoader: React.FC<{ dark?: boolean }> = ({ dark = false }) =
         {/* Dynamic Status Text */}
         <div className="text-center space-y-1">
           <h4 className={`font-display font-extrabold text-sm flex items-center justify-center gap-1.5 ${
-            dark ? 'text-white' : 'text-[#0F0F12]'
+            dark ? 'text-[#F4F2FC]' : 'text-[#17121F]'
           }`}>
             <span>Extracting Media</span>
             <span className="flex gap-0.5">
@@ -86,13 +88,13 @@ export const FetchingLoader: React.FC<{ dark?: boolean }> = ({ dark = false }) =
       </div>
 
       {/* Shimmering Skeleton Preview Box */}
-      <div className={`p-3 border rounded-2xl flex gap-3.5 items-center animate-pulse ${
-        dark ? 'bg-[#0F1221] border-white/[0.06]' : 'bg-[#FAFAFC] border-black/[0.04]'
+      <div className={`p-3 border rounded-xl flex gap-3.5 items-center animate-pulse ${
+        dark ? 'bg-[#101322] border-white/12' : 'bg-[#EFE8DA]/75 border-[#17121F]/20'
       }`}>
-        <div className={`w-20 h-16 rounded-xl flex-shrink-0 ${dark ? 'bg-white/10' : 'bg-neutral-200/80'}`} />
+        <div className={`w-20 h-14 rounded-lg flex-shrink-0 ${dark ? 'bg-white/10' : 'bg-[#17121F]/10'}`} />
         <div className="flex-1 space-y-2">
-          <div className={`h-3.5 rounded-md w-3/4 ${dark ? 'bg-white/10' : 'bg-neutral-200/80'}`} />
-          <div className={`h-2.5 rounded-md w-1/2 ${dark ? 'bg-white/[0.06]' : 'bg-neutral-200/60'}`} />
+          <div className={`h-3.5 rounded-md w-3/4 ${dark ? 'bg-white/10' : 'bg-[#17121F]/10'}`} />
+          <div className={`h-2.5 rounded-md w-1/2 ${dark ? 'bg-white/[0.06]' : 'bg-[#17121F]/10'}`} />
         </div>
       </div>
     </motion.div>

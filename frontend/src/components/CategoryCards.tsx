@@ -79,35 +79,35 @@ export const CategoryCards: React.FC<CategoryCardsProps> = ({ onSelect, dark = f
           <button
             key={cat.id}
             onClick={() => onSelect(cat.type, cat.prompt)}
-            className={`group relative border rounded-[22px] p-3.5 sm:p-4 text-left transition-all hover:shadow-md active:scale-96 shadow-2xs flex flex-col justify-between overflow-hidden ${
+            className={`group relative border-2 rounded-2xl p-3.5 text-left transition-all hover:-translate-y-0.5 active:translate-y-0.5 flex flex-col justify-between overflow-hidden ${
               dark
-                ? 'bg-[#15192B] border-white/10 hover:border-white/25'
-                : 'bg-white border-black/[0.06] hover:border-black/20'
+                ? 'bg-[#15192B] border-white/15 shadow-[0_3px_0_#05060C] hover:border-[#E8194A]'
+                : 'bg-white border-[#17121F] shadow-[0_3px_0_#17121F] hover:border-[#E8194A]'
             }`}
           >
             {/* Top Row: Floating Icon & Info Badge */}
             <div className="flex items-center justify-between">
               <div
-                className={`w-10 h-10 rounded-2xl ${cat.iconBg} flex items-center justify-center shadow-md transition-transform group-hover:scale-110`}
+                className={`w-10 h-10 rounded-xl ${cat.iconBg} border-2 border-[#17121F] flex items-center justify-center shadow-[0_2px_0_#17121F] transition-transform group-hover:scale-105`}
               >
                 {cat.icon}
               </div>
               <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
                 dark
-                  ? 'bg-white/[0.06] text-neutral-300 border-white/10'
-                  : 'bg-[#F4F4F7] text-neutral-600 border-black/[0.04]'
+                  ? 'bg-[#101322] text-neutral-300 border-white/15'
+                  : 'bg-[#EFE8DA] text-[#17121F] border-[#17121F]/20'
               }`}>
                 {cat.badge}
               </span>
             </div>
 
             {/* Bottom Row: Title and Subtitle */}
-            <div className="mt-3.5 space-y-0.5">
-              <h4 className={`font-display font-extrabold text-sm group-hover:text-[#FF4D26] transition-colors flex items-center justify-between ${
-                dark ? 'text-white' : 'text-[#0F0F12]'
+            <div className="mt-3 space-y-0.5">
+              <h4 className={`font-display font-extrabold text-sm group-hover:text-[#E8194A] transition-colors flex items-center justify-between ${
+                dark ? 'text-[#F4F2FC]' : 'text-[#17121F]'
               }`}>
                 <span>{cat.title}</span>
-                <span className="opacity-0 group-hover:opacity-100 transition-opacity text-xs text-[#FF4D26]">
+                <span className="opacity-0 group-hover:opacity-100 transition-opacity text-xs text-[#E8194A]">
                   →
                 </span>
               </h4>

@@ -260,12 +260,14 @@ export default function App() {
       ac.setMotion(animeMotionTwos ? 'twos' : 'smooth')
       ac.muted = soundMuted
     }
-    document.body.style.backgroundColor = darkTheme ? '#0B0D17' : '#F4F4F7'
-    document.body.style.color = darkTheme ? '#F4F2FC' : '#0F0F12'
+    document.documentElement.dataset.auraTheme = darkTheme ? 'dark' : 'paper'
+    document.documentElement.dataset.auraElement = ELEMENT_MAP[auraElement]
+    document.body.style.backgroundColor = darkTheme ? '#0B0D17' : '#F6F1E7'
+    document.body.style.color = darkTheme ? '#F4F2FC' : '#17121F'
     try {
       const tg = (window as any).Telegram?.WebApp
-      tg?.setHeaderColor?.(darkTheme ? '#0B0D17' : '#F4F4F7')
-      tg?.setBackgroundColor?.(darkTheme ? '#0B0D17' : '#F4F4F7')
+      tg?.setHeaderColor?.(darkTheme ? '#0B0D17' : '#F6F1E7')
+      tg?.setBackgroundColor?.(darkTheme ? '#0B0D17' : '#F6F1E7')
     } catch {}
   }, [darkTheme, auraElement, animeMotionTwos, soundMuted])
 
@@ -726,11 +728,11 @@ export default function App() {
       : null
 
   const cardSurface = darkTheme
-    ? 'bg-[#15192B] border-white/10 text-[#F4F2FC]'
-    : 'bg-white border-black/[0.06] text-[#0F0F12]'
+    ? 'bg-[#15192B] border-2 border-white/15 shadow-[0_4px_0_#05060C] text-[#F4F2FC]'
+    : 'bg-white border-2 border-[#17121F] shadow-[0_4px_0_#17121F] text-[#17121F]'
   const subSurface = darkTheme
-    ? 'bg-[#101322] border-white/10'
-    : 'bg-[#FAFAFC] border-black/[0.06]'
+    ? 'bg-[#101322] border border-white/12 hover:border-white/25'
+    : 'bg-[#EFE8DA]/75 border border-[#17121F]/20 hover:border-[#17121F]/45'
   const balanceMeta = getBalanceLabel(powerBalance)
 
   return (
@@ -879,20 +881,24 @@ export default function App() {
       </AnimatePresence>
 
       {/* ── Mobile Header ────────────────────────────────────── */}
-      <header className={`sticky top-0 z-30 backdrop-blur-md border-b px-4 py-3 transition-colors ${
-        darkTheme ? 'bg-[#0B0D17]/90 border-white/10' : 'bg-[#F4F4F7]/90 border-black/[0.06]'
+      <header className={`sticky top-0 z-30 backdrop-blur-md border-b-2 px-4 py-2.5 transition-colors ${
+        darkTheme ? 'bg-[#0B0D17]/92 border-white/12' : 'bg-[#F6F1E7]/92 border-[#17121F]/15'
       }`}>
         <div className="max-w-xl mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-[#0F0F12] text-white flex items-center justify-center font-bold shadow-sm border border-white/10">
-              <svg className="w-4 h-4 text-[#FF4D26]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}>
+            <div className={`w-9 h-9 rounded-xl bg-[#17121F] text-white flex items-center justify-center font-bold border-2 border-[#E8194A] ${
+              darkTheme ? 'shadow-[0_2px_0_#05060C]' : 'shadow-[0_2px_0_#17121F]'
+            }`}>
+              <svg className="w-4 h-4 text-[#E8194A]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
               </svg>
             </div>
             <div>
-              <h1 className="font-display font-bold text-sm leading-tight flex items-center gap-1.5">
+              <h1 className="font-display font-extrabold text-sm leading-tight flex items-center gap-1.5">
                 All-in-One Downloader
-                <span className="text-[10px] px-1.5 py-0.2 bg-[#FF4D26]/15 text-[#FF4D26] font-mono rounded font-bold">AURA</span>
+                <span className="text-[9.5px] px-1.5 py-0.5 bg-[#E8194A]/15 text-[#E8194A] border border-[#E8194A]/30 font-mono rounded-md font-bold">
+                  {auraElement.toUpperCase()}
+                </span>
               </h1>
               <p className="text-[10px] text-neutral-400 font-medium">Up to 4K • Video, Audio & Albums</p>
             </div>
@@ -906,13 +912,25 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => setDarkTheme((d) => !d)}
+              title={darkTheme ? 'Switch to Paper Light theme' : 'Switch to Midnight Dark theme'}
+              className={`w-8 h-8 rounded-xl border-2 flex items-center justify-center text-xs transition cursor-pointer active:translate-y-0.5 ${
+                darkTheme
+                  ? 'bg-[#15192B] text-amber-300 border-white/15 shadow-[0_2px_0_#05060C] hover:border-[#E8194A]'
+                  : 'bg-white text-[#17121F] border-[#17121F] shadow-[0_2px_0_#17121F] hover:border-[#E8194A]'
+              }`}
+            >
+              {darkTheme ? '☀️' : '🌙'}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowFxStudio((prev) => !prev)}
-              className={`px-2.5 py-1 rounded-full text-[10px] font-bold font-mono border transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold font-mono border-2 transition cursor-pointer active:translate-y-0.5 ${
                 showFxStudio
-                  ? 'bg-[#FF4D26] text-white border-[#FF4D26]'
+                  ? 'bg-[#E8194A] text-white border-[#17121F] shadow-[0_2px_0_#17121F]'
                   : darkTheme
-                  ? 'bg-white/10 text-white border-white/15 hover:border-[#FF4D26]'
-                  : 'bg-white text-[#0F0F12] border-black/10 hover:border-[#FF4D26]'
+                  ? 'bg-[#15192B] text-[#F4F2FC] border-white/15 shadow-[0_2px_0_#05060C] hover:border-[#E8194A]'
+                  : 'bg-white text-[#17121F] border-[#17121F] shadow-[0_2px_0_#17121F] hover:border-[#E8194A]'
               }`}
             >
               ⚔️ Aura FX
@@ -922,7 +940,7 @@ export default function App() {
       </header>
 
       {/* ── Main Scrollable Body ─────────────────────────────── */}
-      <main className="max-w-xl mx-auto w-full px-4 pt-4 space-y-4 flex-1 overflow-visible">
+      <main className="max-w-xl mx-auto w-full px-4 pt-3.5 space-y-3.5 flex-1 overflow-visible">
         <MarqueeLogos onSelect={handleCategorySelect} dark={darkTheme} />
 
         {/* ── Collapsible Aura Clash Studio Controls (<aura-radio> & <aura-toggle>) ── */}
@@ -932,21 +950,21 @@ export default function App() {
               initial={{ opacity: 0, y: -8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
-              className={`rounded-[26px] border p-4 shadow-xs space-y-2 overflow-visible ${cardSurface}`}
+              className={`rounded-2xl border-2 p-3.5 sm:p-4 space-y-2.5 overflow-visible ${cardSurface}`}
             >
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div>
-                  <h3 className="font-display font-bold text-xs flex items-center gap-1.5">
+                  <h3 className="font-display font-extrabold text-xs flex items-center gap-1.5">
                     <span>⚔️</span> Aura Clash FX Studio
                   </h3>
-                  <p className="text-[10px] text-neutral-400">Customize elemental shaders, Midnight theme & motion</p>
+                  <p className="text-[10px] text-neutral-400">Tune element shaders, Midnight theme & motion</p>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setAnimeMotionTwos((v) => !v)}
-                    className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border transition ${
-                      animeMotionTwos ? 'bg-amber-500 text-black border-amber-400' : 'border-neutral-500/30 text-neutral-400'
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition ${
+                      animeMotionTwos ? 'bg-[#FFBE2E] text-[#17121F] border-[#17121F]' : 'border-neutral-500/30 text-neutral-400 hover:border-[#E8194A]'
                     }`}
                   >
                     {animeMotionTwos ? '🎞️ 12fps On Twos' : '✨ Smooth 60fps'}
@@ -954,7 +972,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSoundMuted((m) => !m)}
-                    className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border transition ${
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition ${
                       soundMuted ? 'border-red-500/40 text-red-400' : 'border-emerald-500/40 text-emerald-500'
                     }`}
                   >
@@ -963,34 +981,43 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center overflow-visible">
+              <div className={`space-y-3 pt-2.5 border-t border-dashed overflow-visible ${
+                darkTheme ? 'border-white/12' : 'border-[#17121F]/15'
+              }`}>
                 <AuraRadio
                   value={auraElement}
                   label="Element Affinity"
                   onChange={setAuraElement}
                 />
-                <div className="flex justify-center overflow-visible">
-                  <AuraToggle
-                    label="Midnight"
-                    checked={darkTheme}
-                    onChange={setDarkTheme}
-                  />
+                <div className={`flex items-center justify-between px-3 py-1.5 rounded-xl border overflow-visible ${subSurface}`}>
+                  <div className="min-w-0 pr-2">
+                    <div className="text-[11px] font-display font-extrabold">Midnight Theme</div>
+                    <div className="text-[10px] text-neutral-400">Switch between Dojo Paper & Dark Canvas</div>
+                  </div>
+                  <div className="flex-shrink-0 overflow-visible">
+                    <AuraToggle
+                      label="Midnight"
+                      checked={darkTheme}
+                      onChange={setDarkTheme}
+                    />
+                  </div>
                 </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* ── Input Card (<aura-input> + <aura-button> + <aura-hold>) ── */}
+        {/* ── Unified Primary Command Console (<aura-input> + <aura-slider> + <aura-button> + <aura-hold>) ── */}
         <div
           id="url-input-card"
-          className={`rounded-[26px] border p-4 sm:p-5 shadow-xs space-y-2 overflow-visible transition-all ${cardSurface} ${
-            isBoxGlow ? 'ring-2 ring-[#FF4D26]' : ''
+          className={`rounded-2xl border-2 p-4 sm:p-5 space-y-3 overflow-visible transition-all ${cardSurface} ${
+            isBoxGlow ? 'ring-2 ring-[#E8194A]' : ''
           }`}
         >
           <div className="flex items-center justify-between">
-            <label className="text-[11px] font-display font-bold text-neutral-400 uppercase tracking-wider">
-              Paste Media Link:
+            <label className="text-[11px] font-display font-extrabold text-neutral-400 uppercase tracking-wider flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#E8194A]" />
+              <span>Paste Media Link</span>
             </label>
             <div className="flex items-center gap-3">
               {urlInput && (
@@ -999,14 +1026,14 @@ export default function App() {
                     setUrlInput('')
                     setFetchError(null)
                   }}
-                  className="text-[11px] font-bold text-neutral-400 hover:text-[#FF4D26]"
+                  className="text-[11px] font-bold text-neutral-400 hover:text-[#E8194A]"
                 >
                   Clear
                 </button>
               )}
               <button
                 onClick={handlePaste}
-                className="text-[11px] font-display font-bold text-[#FF4D26] hover:underline flex items-center gap-1 active:scale-95"
+                className="text-[11px] font-display font-extrabold text-[#E8194A] hover:underline flex items-center gap-1 active:scale-95 cursor-pointer"
               >
                 <span>📋</span> Paste & Fetch
               </button>
@@ -1022,19 +1049,48 @@ export default function App() {
             onSubmit={(submitted) => handleFetch(submitted)}
           />
 
+          {/* Integrated Quality vs Speed Beam Clash (<aura-slider value="50" label="Balance">) */}
+          <div
+            id="aura-slider-card"
+            className={`pt-2.5 border-t border-dashed overflow-visible ${
+              darkTheme ? 'border-white/12' : 'border-[#17121F]/15'
+            }`}
+          >
+            <div className="flex items-center justify-between flex-wrap gap-1.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[10.5px] font-display font-extrabold text-neutral-400 uppercase tracking-wider flex-shrink-0">
+                  Beam Balance:
+                </span>
+                <p className="text-[11.5px] font-bold truncate">{balanceMeta.desc}</p>
+              </div>
+              <span className="px-2 py-0.5 rounded-md bg-[#E8194A]/12 text-[#E8194A] font-mono text-[10px] font-extrabold border border-[#E8194A]/30">
+                {balanceMeta.tag} ({powerBalance}%)
+              </span>
+            </div>
+
+            <AuraSlider
+              value={powerBalance}
+              label="Balance"
+              onInput={handleSliderInput}
+              onChange={handleSliderChange}
+            />
+          </div>
+
           <AuraButton
             label={isFetching ? 'Extracting Stream...' : 'Fetch Media'}
             disabled={isFetching || !urlInput.trim()}
             apiRef={fetchBtnApiRef}
-            compactHeight={76}
-            fontSizePx={16}
+            compactHeight={54}
+            fontSizePx={15}
             onClick={() => handleFetch()}
           />
 
-          {/* Recent Links Strip + Hold to Clear Detonation (<aura-hold>) */}
+          {/* Recent Links Tray + Compact Hold-to-Clear (<aura-hold>) */}
           {recentLinks.length > 0 && !isFetching && (
-            <div className="pt-2 space-y-2 overflow-visible">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className={`pt-2.5 border-t border-dashed flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 overflow-visible ${
+              darkTheme ? 'border-white/12' : 'border-[#17121F]/15'
+            }`}>
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-1 min-w-0">
                 <span className="text-[10px] font-bold text-neutral-400 flex-shrink-0">Recent:</span>
                 {recentLinks.map((item) => {
                   const icon = PLATFORM_ICONS[item.platformId]?.emoji || '🌐'
@@ -1042,10 +1098,10 @@ export default function App() {
                     <button
                       key={item.url}
                       onClick={() => handleFetch(item.url)}
-                      className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-semibold flex-shrink-0 transition active:scale-95 ${
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10px] font-semibold flex-shrink-0 transition active:scale-95 ${
                         darkTheme
-                          ? 'bg-white/10 hover:bg-white/20 text-neutral-200'
-                          : 'bg-[#F4F4F7] hover:bg-black/10 text-neutral-700'
+                          ? 'bg-[#101322] border-white/12 hover:border-[#E8194A] text-neutral-200'
+                          : 'bg-[#EFE8DA] border-[#17121F]/20 hover:border-[#E8194A] text-[#17121F]'
                       }`}
                     >
                       <span>{icon}</span>
@@ -1054,33 +1110,11 @@ export default function App() {
                   )
                 })}
               </div>
-              <div className="flex justify-end overflow-visible">
-                <AuraHold label="Hold to Clear History" onConfirm={handleClearRecentHistory} />
+              <div className="flex-shrink-0 self-end sm:self-center overflow-visible">
+                <AuraHold label="Hold to Clear" onConfirm={handleClearRecentHistory} />
               </div>
             </div>
           )}
-        </div>
-
-        {/* ── Quality vs Speed Beam Clash Card (<aura-slider value="50" label="Balance">) ── */}
-        <div className={`rounded-[26px] border p-4 sm:p-5 shadow-xs space-y-1 overflow-visible ${cardSurface}`}>
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div>
-              <span className="text-[11px] font-display font-bold text-neutral-400 uppercase tracking-wider block">
-                Quality vs Speed Beam Clash
-              </span>
-              <p className="text-xs font-bold mt-0.5">{balanceMeta.desc}</p>
-            </div>
-            <span className="px-2.5 py-1 rounded-full bg-[#FF4D26]/10 text-[#FF4D26] font-mono text-[10px] font-extrabold border border-[#FF4D26]/25">
-              {balanceMeta.tag} ({powerBalance}%)
-            </span>
-          </div>
-
-          <AuraSlider
-            value={powerBalance}
-            label="Balance"
-            onInput={handleSliderInput}
-            onChange={handleSliderChange}
-          />
         </div>
 
         {/* ── Inline Diagnostic Error Card ──────────────────────── */}
@@ -1130,12 +1164,12 @@ export default function App() {
               initial={{ opacity: 0, y: 15 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 15 }}
-              className={`rounded-[26px] border p-4 sm:p-5 shadow-xs space-y-4 overflow-visible ${cardSurface}`}
+              className={`rounded-2xl border-2 p-4 sm:p-5 space-y-3.5 overflow-visible ${cardSurface}`}
             >
               {/* Platform header */}
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-1.5">
-                  <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-white text-[11px] font-bold bg-gradient-to-r ${platformStyle.gradient}`}>
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-white text-[11px] font-bold border border-[#17121F] shadow-[0_2px_0_#17121F] bg-gradient-to-r ${platformStyle.gradient}`}>
                     <span>{platformStyle.emoji}</span>
                     <span>{platform?.name || 'Media'}</span>
                   </span>
@@ -1155,7 +1189,7 @@ export default function App() {
                     href={mediaInfo.webpage_url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-[11px] font-semibold text-neutral-400 hover:text-[#FF4D26] flex items-center gap-1 underline"
+                    className="text-[11px] font-semibold text-neutral-400 hover:text-[#E8194A] flex items-center gap-1 underline"
                   >
                     <span>Original</span>
                     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
@@ -1166,12 +1200,12 @@ export default function App() {
               </div>
 
               {/* Media Preview Box */}
-              <div className={`flex gap-3.5 p-3 border rounded-2xl items-center ${subSurface}`}>
+              <div className={`flex gap-3.5 p-2.5 border rounded-xl items-center ${subSurface}`}>
                 {mediaInfo.thumbnail && (
                   <button
                     type="button"
                     onClick={() => (mediaInfo.gallery_images?.length ? setLightboxIdx(0) : null)}
-                    className="w-24 h-20 rounded-xl overflow-hidden shadow-2xs flex-shrink-0 relative bg-neutral-900 flex items-center justify-center group"
+                    className="w-24 h-18 rounded-lg overflow-hidden border border-[#17121F]/20 flex-shrink-0 relative bg-neutral-900 flex items-center justify-center group"
                   >
                     <img
                       src={mediaInfo.thumbnail}
@@ -1191,7 +1225,7 @@ export default function App() {
                     {mediaInfo.title}
                   </h3>
                   <p className="text-[11px] text-neutral-400 truncate">
-                    By: <strong className={darkTheme ? 'text-white' : 'text-neutral-800'}>{mediaInfo.channel}</strong>
+                    By: <strong className={darkTheme ? 'text-white' : 'text-[#17121F]'}>{mediaInfo.channel}</strong>
                   </p>
                 </div>
               </div>
@@ -1211,7 +1245,7 @@ export default function App() {
                 <div className="space-y-1 overflow-visible">
                   <div className="flex items-center justify-between text-[11px] font-bold px-1">
                     <span className="truncate pr-2">{jobProgress.stage}</span>
-                    <span className="font-mono text-[#FF4D26] flex-shrink-0">
+                    <span className="font-mono text-[#E8194A] flex-shrink-0">
                       {jobProgress.downloadedMb > 0
                         ? `${jobProgress.downloadedMb.toFixed(1)} MB`
                         : `${Math.round(jobProgress.percent)}%`}
@@ -1224,7 +1258,7 @@ export default function App() {
 
               {/* TeraBox Fast Download Direct Card */}
               {platform?.id === 'terabox' && (
-                <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-2xl flex items-center justify-between">
+                <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-xl flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="text-sm">☁️</span>
                     <div>
@@ -1240,7 +1274,7 @@ export default function App() {
 
               {/* Stance Output Format Switcher (<aura-tabs>) */}
               <div className="space-y-1 overflow-visible">
-                <label className="text-[11px] font-display font-bold text-neutral-400 uppercase tracking-wider">
+                <label className="text-[11px] font-display font-extrabold text-neutral-400 uppercase tracking-wider">
                   Select Format Stance:
                 </label>
                 <AuraTabs
@@ -1257,7 +1291,7 @@ export default function App() {
 
               {/* Resolution Options Grid */}
               <div className="space-y-2">
-                <label className="text-[11px] font-display font-bold text-neutral-400 uppercase tracking-wider">
+                <label className="text-[11px] font-display font-extrabold text-neutral-400 uppercase tracking-wider">
                   {mediaType === 'video' ? 'Video Resolution:' : mediaType === 'audio' ? 'Audio Bitrate:' : 'Quality:'}
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -1274,9 +1308,9 @@ export default function App() {
                             setSelectedQuality(qVal)
                             setPowerBalance(q.height >= 1080 ? 92 : q.height >= 720 ? 50 : 20)
                           }}
-                          className={`p-2.5 rounded-xl border text-left transition-all ${
+                          className={`p-2.5 rounded-xl border-2 text-left transition-all ${
                             isSel
-                              ? 'bg-[#0F0F12] text-white border-[#FF4D26] shadow-xs'
+                              ? 'bg-[#17121F] text-white border-[#E8194A] shadow-[0_3px_0_#E8194A]'
                               : `${subSurface}`
                           }`}
                         >
@@ -1311,8 +1345,8 @@ export default function App() {
                             setSelectedQuality(qVal)
                             setPowerBalance(qVal === 'wav' ? 95 : qVal === '320' ? 50 : 25)
                           }}
-                          className={`p-2.5 rounded-xl border text-left transition-all ${
-                            isSel ? 'bg-[#0F0F12] text-white border-[#FF4D26] shadow-xs' : `${subSurface}`
+                          className={`p-2.5 rounded-xl border-2 text-left transition-all ${
+                            isSel ? 'bg-[#17121F] text-white border-[#E8194A] shadow-[0_3px_0_#E8194A]' : `${subSurface}`
                           }`}
                         >
                           <div className="flex items-center justify-between">
@@ -1336,8 +1370,8 @@ export default function App() {
                         <button
                           key={img.format_id}
                           onClick={() => setSelectedQuality(img.format_id)}
-                          className={`p-2.5 rounded-xl border text-left transition-all ${
-                            isSel ? 'bg-[#0F0F12] text-white border-[#FF4D26] shadow-xs' : `${subSurface}`
+                          className={`p-2.5 rounded-xl border-2 text-left transition-all ${
+                            isSel ? 'bg-[#17121F] text-white border-[#E8194A] shadow-[0_3px_0_#E8194A]' : `${subSurface}`
                           }`}
                         >
                           <div className="flex items-center justify-between">
@@ -1357,7 +1391,7 @@ export default function App() {
 
               {/* ── Multi-Image Album Gallery Grid ──────────────── */}
               {mediaInfo.gallery_images && mediaInfo.gallery_images.length > 1 && (
-                <div className="pt-4 border-t border-neutral-500/20 space-y-3 overflow-visible">
+                <div className={`pt-4 border-t border-dashed space-y-3 overflow-visible ${darkTheme ? 'border-white/12' : 'border-[#17121F]/15'}`}>
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div>
                       <h4 className="font-display font-bold text-xs flex items-center gap-1.5">
@@ -1366,12 +1400,12 @@ export default function App() {
                       <p className="text-[10px] text-neutral-400">Tap any photo to zoom or batch save as ZIP</p>
                     </div>
 
-                    <div className="w-44 overflow-visible">
+                    <div className="w-40 overflow-visible">
                       <AuraButton
                         label={downloadingAll ? `${Math.round(jobProgress?.percent || 0)}% ZIP` : 'Save All (ZIP)'}
                         disabled={downloadingAll || downloadingImgId !== null || isDownloading}
                         apiRef={zipBtnApiRef}
-                        compactHeight={62}
+                        compactHeight={48}
                         fontSizePx={12}
                         onClick={handleDownloadAlbumZip}
                       />
@@ -1384,12 +1418,12 @@ export default function App() {
                       return (
                         <div
                           key={img.id}
-                          className={`border rounded-2xl p-2 flex flex-col justify-between space-y-2 shadow-2xs ${subSurface}`}
+                          className={`border rounded-xl p-2 flex flex-col justify-between space-y-2 ${subSurface}`}
                         >
                           <button
                             type="button"
                             onClick={() => setLightboxIdx(idx)}
-                            className="relative aspect-[3/4] rounded-xl overflow-hidden bg-neutral-900 flex items-center justify-center group cursor-pointer"
+                            className="relative aspect-[3/4] rounded-lg overflow-hidden bg-neutral-900 flex items-center justify-center group cursor-pointer"
                           >
                             <img
                               src={img.preview_url || img.url}
@@ -1409,7 +1443,7 @@ export default function App() {
                           <button
                             onClick={() => handleDownloadSingleImage(img)}
                             disabled={isDownloadingThis || downloadingAll}
-                            className="w-full py-1.5 bg-[#0F0F12] text-white hover:bg-emerald-600 disabled:opacity-50 rounded-xl text-[11px] font-display font-bold transition-all flex items-center justify-center gap-1 shadow-2xs active:scale-95"
+                            className="w-full py-1.5 bg-[#17121F] text-white border border-[#17121F] hover:bg-[#E8194A] disabled:opacity-50 rounded-lg text-[11px] font-display font-bold transition-all flex items-center justify-center gap-1 shadow-[0_2px_0_#17121F] active:translate-y-0.5"
                           >
                             {isDownloadingThis ? (
                               <span>Saving...</span>
@@ -1433,7 +1467,7 @@ export default function App() {
         </AnimatePresence>
 
         {/* ── Sliding Banner Section (Carousel) ───────────────── */}
-        <SlidingBanner onSelectType={(type, prompt) => handleCategorySelect(type, prompt || 'Paste your link...')} />
+        <SlidingBanner onSelectType={(type, prompt) => handleCategorySelect(type, prompt || 'Paste your link...')} dark={darkTheme} />
 
         {/* ── Category Cards Grid ──────────────────────────────── */}
         <CategoryCards onSelect={(type, prompt) => handleCategorySelect(type, prompt)} dark={darkTheme} />
@@ -1441,8 +1475,8 @@ export default function App() {
 
       {/* ── Mobile Sticky Bottom Action Bar (<aura-button>) ───── */}
       {mediaInfo && (
-        <div className={`fixed bottom-0 left-0 right-0 backdrop-blur-md border-t px-4 py-2 safe-bottom z-40 overflow-visible ${
-          darkTheme ? 'bg-[#15192B]/95 border-white/10' : 'bg-white/95 border-black/[0.08]'
+        <div className={`fixed bottom-0 left-0 right-0 backdrop-blur-md border-t-2 px-4 py-2 safe-bottom z-40 overflow-visible ${
+          darkTheme ? 'bg-[#0B0D17]/95 border-white/15' : 'bg-[#F6F1E7]/95 border-[#17121F]/20'
         }`}>
           <div className="max-w-xl mx-auto flex items-center gap-3 overflow-visible">
             <div className="flex-1 min-w-0">
@@ -1461,7 +1495,7 @@ export default function App() {
                   label={downloadingAll ? `${Math.round(jobProgress?.percent || 0)}% ZIP` : `All (${mediaInfo.gallery_images.length}) ZIP`}
                   disabled={downloadingAll || isDownloading}
                   apiRef={zipBtnApiRef}
-                  compactHeight={62}
+                  compactHeight={50}
                   fontSizePx={13}
                   onClick={handleDownloadAlbumZip}
                 />
@@ -1470,8 +1504,8 @@ export default function App() {
                   label={isDownloading ? `${Math.round(jobProgress?.percent || 0)}% Charging` : 'Download'}
                   disabled={isDownloading || downloadingAll}
                   apiRef={mainDlBtnApiRef}
-                  compactHeight={62}
-                  fontSizePx={15}
+                  compactHeight={50}
+                  fontSizePx={14}
                   onClick={handleDownloadMain}
                 />
               )}
